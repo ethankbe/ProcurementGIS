@@ -29,6 +29,11 @@ import json
 
 import pandas as pd
 
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+from unspsc import classify_unspsc
+
 PE = "Procuring Entity (PE)"
 CITY = "City/Municipality"
 BID = "Bid Reference No."
@@ -294,6 +299,19 @@ def main():
                           "Classification": "classification",
                           "Procurement Category": "category",
                           "Bid Notice Status": "status"})
+    # Map raw category and item text to standard UNSPSC family/segment codes
+    name_series = c["Item/Lot Name"] if "Item/Lot Name" in c.columns else pd.Series([""] * len(c), index=c.index)
+    desc_series = c["Item/Lot Description"] if "Item/Lot Description" in c.columns else pd.Series([""] * len(c), index=c.index)
+    unspsc_rows = [
+        classify_unspsc(cat, nm, ds, ttl)
+        for cat, nm, ds, ttl in zip(c["category"], name_series, desc_series, c["title"])
+    ]
+    c["category"] = [
+        (str(cat).strip() if pd.notna(cat) and str(cat).strip() else u["unspsc_family"])
+        for cat, u in zip(c["category"], unspsc_rows)
+    ]
+    c["unspsc_code"] = [u["unspsc_code"] for u in unspsc_rows]
+    c["unspsc_segment"] = [f"{u['unspsc_segment_code']} - {u['unspsc_segment']}" for u in unspsc_rows]
     # a bid can span several rows; use the first non-blank budget among them
     c["abc"] = c.groupby("bid_ref")["abc"].transform("first")
 
@@ -435,6 +453,10 @@ def main():
     if not has_column("contracts", "budget"):
         cur.execute("ALTER TABLE contracts ADD COLUMN budget DECIMAL(16,2) NULL AFTER abc")
         cur.execute("UPDATE contracts SET budget = abc")
+    if not has_column("contracts", "unspsc_code"):
+        cur.execute("ALTER TABLE contracts ADD COLUMN unspsc_code VARCHAR(16) NULL AFTER category")
+    if not has_column("contracts", "unspsc_segment"):
+        cur.execute("ALTER TABLE contracts ADD COLUMN unspsc_segment VARCHAR(160) NULL AFTER unspsc_code")
 
     # Older databases stored one contract per bid, which merged separate award
     # notices. Move to one contract per (bid_ref, award_no) and tag item lines
@@ -483,13 +505,17 @@ def main():
     cc = c.astype(object).where(c.notna(), None)
     cur.executemany(
         """INSERT INTO contracts (bid_ref, award_no, entity_id, title, unit,
-               classification, category, abc, budget, published, status, awardee)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+               classification, category, unspsc_code, unspsc_segment,
+               abc, budget, published, status, awardee)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
            ON DUPLICATE KEY UPDATE status=VALUES(status), abc=VALUES(abc),
                                    budget=VALUES(budget), entity_id=VALUES(entity_id),
-                                   awardee=VALUES(awardee)""",
+                                   awardee=VALUES(awardee), category=VALUES(category),
+                                   unspsc_code=VALUES(unspsc_code),
+                                   unspsc_segment=VALUES(unspsc_segment)""",
         [(r.bid_ref, r.award_no, ent_id.get(r.entity_key), r.title, r.unit,
-          r.classification, r.category, r.abc, r.budget, r.published, r.status, r.awardee)
+          r.classification, r.category, r.unspsc_code, r.unspsc_segment,
+          r.abc, r.budget, r.published, r.status, r.awardee)
          for r in cc.itertuples()])
     con.commit()
 

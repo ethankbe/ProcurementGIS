@@ -17,6 +17,11 @@ import sys
 
 import pandas as pd
 
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+from unspsc import classify_unspsc
+
 
 def normalize_region(val):
     """'REGION VI' -> 'Region VI', 'CARAGA' -> 'Caraga', etc."""
@@ -116,8 +121,39 @@ def main():
 
     if args.region:
         df = df[df["Region"].fillna("").str.upper().str.strip() == args.region.upper()]
+
+    # Map raw categories/item descriptions to canonical UNSPSC classifications
+    if "Procurement Category" in df.columns:
+        raw_cat = df["Procurement Category"].fillna("").astype(str).str.strip()
+        is_it = raw_cat.isin(IT_CATS)
+        # Also recover rows with blank/raw categories whose item text maps to IT UNSPSC
+        needs_map = ~is_it & (raw_cat == "")
+        if needs_map.any():
+            for idx in df.index[needs_map]:
+                info = classify_unspsc(
+                    "",
+                    df.at[idx, "Item/Lot Name"] if "Item/Lot Name" in df.columns else "",
+                    df.at[idx, "Item/Lot Description"] if "Item/Lot Description" in df.columns else "",
+                    df.at[idx, "Notice Title"] if "Notice Title" in df.columns else "",
+                )
+                df.at[idx, "Procurement Category"] = info["unspsc_family"]
+
     df = df[df["Procurement Category"].isin(IT_CATS) &
             (df["Bid Notice Status"].fillna("").str.lower().str.strip() == args.status.lower())]
+
+    # Attach explicit UNSPSC Segment & Family metadata columns for downstream ingestion
+    mapped = [
+        classify_unspsc(
+            row.get("Procurement Category", ""),
+            row.get("Item/Lot Name", ""),
+            row.get("Item/Lot Description", ""),
+            row.get("Notice Title", ""),
+        )
+        for row in df.to_dict("records")
+    ]
+    if mapped:
+        df["UNSPSC Code"] = [m["unspsc_code"] for m in mapped]
+        df["UNSPSC Segment"] = [m["unspsc_segment"] for m in mapped]
 
     for c in ("Approved Budget for the Contract (ABC)", "Item Budget"):
         if c in df.columns:

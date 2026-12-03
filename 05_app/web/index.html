@@ -1,617 +1,477 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Who buys what? — PhilGEPS Procurement Map</title>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Who Buys What? — PhilGEPS ICT Procurement Map</title>
 
-    <script>
-        (function () {
-            try {
-                var saved = localStorage.getItem('procurement-theme');
-                if (!saved && matchMedia('(prefers-color-scheme: dark)').matches) saved = 'dark';
-                if (saved) document.documentElement.dataset.theme = saved;
-            } catch (e) {}
-        })();
-    </script>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("procurement-theme") || localStorage.getItem("wbw-theme");
+        if (!saved && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+          saved = "dark";
+        }
+        if (saved === "dark" || saved === "light") {
+          document.documentElement.dataset.theme = saved;
+        }
+      } catch (e) {}
+    })();
+  </script>
 
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-    <link rel="stylesheet" href="styles.css?v=2">
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: ["selector", '[data-theme="dark"]'],
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ["Inter", "system-ui", "-apple-system", "sans-serif"],
+            mono: ["JetBrains Mono", "monospace"],
+          },
+          boxShadow: {
+            float: "0 10px 30px -6px rgba(15, 23, 42, 0.12), 0 4px 10px -3px rgba(15, 23, 42, 0.06)",
+            "float-dark": "0 14px 34px -6px rgba(0, 0, 0, 0.55), 0 4px 12px -2px rgba(0, 0, 0, 0.35)",
+          }
+        }
+      }
+    };
+  </script>
+
+  <link rel="stylesheet" href="styles.css?v=5" />
 </head>
-<body>
+<body class="antialiased selection:bg-blue-500/20">
 
-<div class="dashboard">
+  <!-- Map Stage (Full-bleed fixed on desktop; top viewport panel on mobile/tablet) -->
+  <div id="mapStage" class="map-stage">
+    <div id="map" aria-label="Interactive PhilGEPS Procurement Map"></div>
 
-    <!-- ===================== HEADER ===================== -->
-    <header class="top-header">
-        <div class="brand">
-             <div class="brand-mark" aria-hidden="true">
-                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24"
-                    fill="none" stroke="currentColor" stroke-width="2.1"
-                    stroke-linecap="round" stroke-linejoin="round">
-                    <circle cx="9" cy="20" r="1.5"></circle>
-                    <circle cx="17" cy="20" r="1.5"></circle>
-                    <path d="M2.5 3h2.2l2.4 11.5a1.5 1.5 0 0 0 1.5 1.2h8.9a1.5 1.5 0 0 0 1.45-1.12L21 7.5H6.1"></path>
-                </svg>
-            </div>
-            <div class="brand-copy">
-                <h1>Who Buys What?</h1>
-                <p>PhilGEPS ICT Procurement Map</p>
-            </div>
-        </div>
+    <!-- Top-Left Command Column (Logo -> Search+Recent -> Theme on mobile) -->
+    <div id="top-left" class="top-left-bar pointer-events-none">
 
-            <div class="header-right">
-            <div class="header-meta" title="Most recent data from the csv">
-                <span>Data as of <strong id="last-updated">Loading…</strong></span>
-            </div>
-            <button type="button" id="helpBtn" class="icon-btn"
-                    aria-label="About this website" aria-haspopup="dialog"
-                    title="About this website">?</button>
-            <button type="button" id="themeToggle" class="icon-btn"
-                    aria-label="Switch to dark mode" aria-pressed="false"
-                    title="Switch to dark mode">☾</button>
-        </div>
-    </header>
+      <!-- Row 1: Brand Pill + Omnisearch (+ Mobile Theme Toggle) -->
+      <div id="headerCommandRow" class="flex flex-row items-start gap-2 sm:gap-2.5 pointer-events-auto w-full">
 
-    <div class="main-wrapper">
-
-        <!-- ===================== LEFT: SEARCH / FILTERS ===================== -->
-        <aside class="sidebar sidebar-left" aria-label="Search and filters">
-            <!-- Fixed top header + search -->
-            <div class="sidebar-top">
-                <div class="side-head">
-                    <div class="side-title-row">
-                        <svg class="filter-glyph" xmlns="http://www.w3.org/2000/svg" width="16" height="16"
-                             viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                             stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon>
-                        </svg>
-                        <h2>Search & Filters</h2>
-                    </div>
-
-                    <div class="side-head-actions">
-                        <span id="fcount" class="sr-only" aria-live="polite"></span>
-                        <button class="reset-pill" id="clearF" type="button" hidden>
-                            <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24"
-                                fill="none" stroke="currentColor" stroke-width="2.4"
-                                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
-                                <path d="M3 3v5h5"></path>
-                            </svg>
-                            <span>Clear</span>
-                        </button>
-                        <button class="btn" id="applyF" type="button" hidden>Apply</button>
-                    </div>
-                </div>
-
-                <!-- Pill Search -->
-                <div class="search-block">
-                    <label class="sr-only" for="item">Search item or category</label>
-                    <div class="search-input-wrapper ac-anchor">
-                        <span class="search-icon" aria-hidden="true">
-                            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"
-                                 viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                 stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <circle cx="11" cy="11" r="8"></circle>
-                                <path d="m21 21-4.35-4.35"></path>
-                            </svg>
-                        </span>
-                        <input id="item" type="search"
-                               placeholder="e.g. laptop, printer ink, Award ID…"
-                               autocomplete="off" aria-describedby="item-hint">
-                        <button type="button" id="clear-search" class="clear-search-btn"
-                                title="Clear search" aria-label="Clear search" hidden>
-                            <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24"
-                                fill="none" stroke="currentColor" stroke-width="2.6"
-                                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                <path d="M18 6 6 18"></path>
-                                <path d="m6 6 12 12"></path>
-                            </svg>
-                        </button>
-                        <datalist id="itemlist"></datalist>
-                    </div>
-                    <p class="hint" id="item-hint">Supports Bid/Award IDs, use quotes for exact phrases and commas for alternatives.</p>
-                </div>
-            </div>
-
-            <!-- Scrollable filter cards -->
-            <div class="sidebar-scroll">
-                <!-- Location -->
-                <details class="filter-section" open>
-                    <summary>Location</summary>
-                    <div class="filter-body">
-                        <select id="f-region" aria-label="Region"></select>
-                        <select id="f-province" aria-label="Province"></select>
-                        <select id="f-city" aria-label="City or municipality"></select>
-                    </div>
-                </details>
-
-                <!-- Budget -->
-                <details class="filter-section" open>
-                    <summary>Budget range</summary>
-                    <div class="filter-body">
-                        <div class="range-values">
-                            <span id="minLabel">₱1,000</span>
-                            <span id="maxLabel">₱10,000,000+</span>
-                        </div>
-                        <div class="range-slider">
-                            <input type="range" id="minb" min="1000" max="10000000" step="1000" value="1000" aria-label="Minimum budget">
-                            <input type="range" id="maxb" min="1000" max="10000000" step="1000" value="10000000" aria-label="Maximum budget">
-                        </div>
-                        <div class="range-inputs">
-                            <input type="number" id="minInput" min="1000" value="1000" autocomplete="off" aria-label="Minimum budget value">
-                            <span class="range-sep">–</span>
-                            <input type="number" id="maxInput" min="1000" value="10000000" autocomplete="off" aria-label="Maximum budget value">
-                        </div>
-                    </div>
-                </details>
-
-                <!-- Agency / record -->
-                <details class="filter-section" open>
-                    <summary>Agency &amp; record</summary>
-                    <div class="filter-body">
-                        <label for="q">Agency</label>
-<div class="ac-anchor">
-    <div class="search-input-wrapper">
-        <input id="q" class="agency-select-input" type="search"
-               placeholder="Type or select an agency" autocomplete="off">
-        <button type="button" id="clear-agency" class="clear-search-btn"
-                title="Clear agency filter" aria-label="Clear agency filter" hidden>
-            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24"
-                 fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"
-                 stroke-linejoin="round" aria-hidden="true">
-                <line x1="18" y1="6" x2="6" y2="18"></line>
-                <line x1="6" y1="6" x2="18" y2="18"></line>
+        <!-- Brand Pill (Icon-only on < 768px; full logo+title on md+) -->
+        <button id="brandResetBtn" type="button" title="Reset view and search" aria-label="Who Buys What? Reset view and search"
+          class="glass-panel shadow-float dark:shadow-float-dark rounded-2xl w-[46px] h-[46px] md:w-auto md:h-[50px] md:px-3.5 flex items-center justify-center md:justify-start gap-2.5 text-left transition hover:border-blue-400/60 shrink-0">
+          <span class="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-sm shrink-0">
+            <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0"/>
+              <circle cx="12" cy="10" r="3"/>
             </svg>
+          </span>
+          <div class="leading-tight min-w-0 hidden md:block">
+            <div class="flex items-center gap-1.5">
+              <span class="font-bold text-sm tracking-tight text-slate-900 dark:text-white truncate">Who Buys What?</span>
+              <span class="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300 shrink-0">PhilGEPS</span>
+            </div>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate">Philippine Government ICT Procurement Map</p>
+          </div>
         </button>
-    </div>
-    <datalist id="agencylist"></datalist>
-</div>
 
-                        <label for="f-category">Category</label>
-                        <select id="f-category"></select>
+        <!-- Unified Omnisearch + Filters + Recent Pills + Aligned Filter Popover -->
+        <div id="searchColumn" class="relative flex-1 min-w-0 flex flex-col">
+          <div class="glass-panel shadow-float dark:shadow-float-dark rounded-2xl h-[46px] md:h-[50px] flex items-center px-2.5 md:px-3.5 gap-2 focus-within:ring-2 focus-within:ring-blue-500/35 transition w-full">
+            <svg class="w-4 h-4 text-slate-400 shrink-0" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+            </svg>
+            <input id="omniSearch" type="text" autocomplete="off"
+              aria-label="Search laptop, printer, agency, or Bid/Award ID"
+              placeholder="Search item, agency, or Bid/Award ID..."
+              class="w-full min-w-0 bg-transparent text-xs md:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none py-1" />
 
-                        <label for="f-status">Status</label>
-                        <select id="f-status"></select>
-                    </div>
-                </details>
-            </div>
-
-            <!-- Fixed bottom note -->
-            <p class="fine">
-                Source: PhilGEPS notices. Values are labelled <strong>per item (est.)</strong> or <strong>whole lot</strong>;
-                these are budgets, not prices paid. Pins mark the agency’s listed address.
-            </p>
-        </aside>
-
-        <!-- ===================== CENTER: MAP ===================== -->
-        <main class="map-container">
-            <div class="map-toolbar">
-            <div class="mode-pill">
-                <span class="pulse" aria-hidden="true"></span>
-                <span id="mapMode"><span class="mode-kicker">View by:</span> Agency location</span>
-            </div>
-
-            <details class="legend-menu">
-                <summary>
-                    <svg class="legend-icon" xmlns="http://www.w3.org/2000/svg" width="12" height="12"
-                         viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
-                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <circle cx="12" cy="12" r="10"></circle>
-                        <path d="M12 16v-4"></path>
-                        <path d="M12 8h.01"></path>
-                    </svg>
-                    <span>Legend</span>
-                    <svg class="legend-chevron" xmlns="http://www.w3.org/2000/svg" width="11" height="11"
-                         viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
-                         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <polyline points="6 9 12 15 18 9"></polyline>
-                    </svg>
-                </summary>
-                <div class="legend-card">
-                    <!-- change accent -->
-                    <div class="legend-row"><span class="legend-dot legend-blue"></span> Agency location</div>
-                    <div class="legend-row"><span class="legend-dot legend-green"></span> Lowest budget/unit</div>
-                    <div class="legend-row"><span class="legend-dot legend-red"></span> Highest budget/unit</div>
-                    <div class="legend-row"><span class="legend-dot legend-amber"></span> Selected pin</div>
-                </div>
-            </details>
-        </div>
-
-            <div id="map"></div>
-            <div id="tray"></div>
-            <section id="cmp" aria-label="Comparison" hidden></section>
-            <section id="contractDrawer" aria-label="Agency contracts" hidden></section>
-        </main>
-
-        <!-- ===================== RIGHT: RESULTS ===================== -->
-        <aside class="sidebar sidebar-right" aria-label="Results">
-            <div class="side-head">
-                <div class="side-title-row">
-                    <svg class="loc-pin-glyph" xmlns="http://www.w3.org/2000/svg" width="15" height="15"
-                        viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"
-                        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"></path>
-                        <circle cx="12" cy="10" r="3"></circle>
-                    </svg>
-                    <h2>Locations</h2>
-                </div>
-                <span class="side-tip">Click a pin or card</span>
-            </div>
-
-            <div id="status" role="status" aria-live="polite">Loading locations…</div>
-            <section id="summary" aria-label="Price extremes" hidden></section>
-            <ol id="list"></ol>
-        </aside>
-
-    </div>
-</div>
-
-<!-- ===================== ABOUT / HELP MODAL ===================== -->
-<div id="helpModal" class="modal-backdrop" role="dialog" aria-modal="true"
-     aria-labelledby="helpModalTitle" hidden>
-    <div class="modal-card">
-        <div class="modal-head">
-            <div class="modal-title-group">
-                <span class="status-kicker">About this website</span>
-                <h2 id="helpModalTitle">Who Buys What? — PhilGEPS ICT Procurement Map</h2>
-            </div>
-            <button type="button" id="closeHelpBtn" class="modal-close"
-                    aria-label="Close help dialog" title="Close">
-                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24"
-                     fill="none" stroke="currentColor" stroke-width="2.4"
-                     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M18 6 6 18"></path>
-                    <path d="m6 6 12 12"></path>
-                </svg>
+            <button id="clearSearchBtn" type="button" hidden aria-label="Clear search"
+              class="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition shrink-0">
+              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 6 6 18"/><path d="m6 6 12 12"/>
+              </svg>
             </button>
+
+            <div class="h-5 w-px bg-slate-200 dark:bg-slate-700 shrink-0"></div>
+
+            <button id="filterToggleBtn" type="button" aria-expanded="false" aria-controls="filterPopover"
+              class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition shrink-0">
+              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/>
+                <line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/>
+                <line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/>
+                <line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/>
+                <line x1="16" x2="16" y1="18" y2="22"/>
+              </svg>
+              <span class="hidden sm:inline">Filters</span>
+              <span id="filterBadge" hidden class="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-blue-600 text-white">0</span>
+            </button>
+          </div>
+
+          <!-- Live Typeahead Suggestions Dropdown -->
+          <ul id="searchSuggestions" role="listbox" hidden
+            class="absolute left-0 right-0 top-[50px] md:top-[54px] glass-panel shadow-float dark:shadow-float-dark rounded-2xl p-1.5 max-h-64 overflow-y-auto custom-scroll z-[60] border border-slate-200/90 dark:border-slate-700/90">
+          </ul>
+
+          <!-- Inline "Did you mean..." Suggestion Bar -->
+          <div id="didYouMeanBar" hidden class="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+            <span class="bg-white/85 dark:bg-slate-900/85 backdrop-blur px-2 py-0.5 rounded-lg border border-slate-200/70 dark:border-slate-700/70">
+              Did you mean:
+              <button id="didYouMeanBtn" type="button" class="font-medium text-blue-600 dark:text-blue-400 hover:underline ml-0.5"></button>?
+            </span>
+          </div>
+
+          <!-- Recent Pills Bar (Flush with Search Bar's left edge and width) -->
+          <div id="quickChipsRow" class="quick-chips-row w-full flex items-center gap-1.5 mt-1.5">
+            <span id="quickChipsLabel" class="text-[11px] font-medium text-slate-600 dark:text-slate-300 bg-white/85 dark:bg-slate-900/85 backdrop-blur px-2 py-0.5 rounded-lg border border-slate-200/70 dark:border-slate-700/70 shrink-0">Recent:</span>
+            <div id="quickChipsList" class="quick-chips-scroll flex-1 min-w-0"></div>
+          </div>
+
+          <!-- Filter Popover (Aligned flush with Search Bar on Desktop; Slide-Over Drawer on Mobile/Tablet) -->
+          <div id="filterBackdrop" hidden class="fixed inset-0 bg-slate-950/40 backdrop-blur-[2px] z-[1140] lg:hidden"></div>
+          <div id="filterPopover" hidden role="region" aria-label="Filters"
+            class="filter-popover glass-panel shadow-float dark:shadow-float-dark rounded-2xl p-4 border border-slate-200/90 dark:border-slate-700/90 pointer-events-auto">
+            <div class="flex items-center justify-between pb-2.5 mb-3 border-b border-slate-200/80 dark:border-slate-700/80">
+              <span class="text-xs font-semibold text-slate-700 dark:text-slate-200">Filters</span>
+              <div class="flex items-center gap-2.5">
+                <button id="resetFiltersBtn" type="button" class="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline">Reset all</button>
+                <button id="closeFilterHeaderBtn" type="button" aria-label="Close filters"
+                  class="lg:hidden w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center text-sm font-bold">×</button>
+              </div>
+            </div>
+
+            <div class="space-y-4 text-xs">
+              <!-- Location Cascading Selects -->
+              <div>
+                <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Location</label>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <select id="fRegion" aria-label="Region" class="w-full rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40">
+                    <option value="">All Regions</option>
+                  </select>
+                  <select id="fProvince" aria-label="Province" class="w-full rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40">
+                    <option value="">All Provinces</option>
+                  </select>
+                  <select id="fCity" aria-label="City or municipality" class="w-full rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40">
+                    <option value="">All Cities</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- Category Dropdown -->
+              <div>
+                <label for="fCategory" class="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Category</label>
+                <select id="fCategory" aria-label="Category"
+                  class="w-full rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40">
+                  <option value="">All Categories</option>
+                </select>
+              </div>
+
+              <!-- Dual Budget Range Slider (₱0 – ₱10,000,000, ₱1,000 step, tick snap, ₱1,000 min gap) -->
+              <div>
+                <div class="flex items-center justify-between mb-1">
+                  <label class="font-semibold text-slate-700 dark:text-slate-300">Budget Range (ABC / Line)</label>
+                  <span id="budgetReadout" class="font-sans tabular-nums text-[11px] font-medium text-blue-600 dark:text-blue-400">₱0 – ₱10,000,000+</span>
+                </div>
+                <div class="range-slider-wrap my-1">
+                  <div class="range-track"></div>
+                  <div id="rangeFill" class="range-fill" style="left: 0%; right: 0%;"></div>
+                  <input id="minSlider" type="range" min="0" max="10000000" step="1000" value="0" class="range-input" aria-label="Minimum budget" />
+                  <input id="maxSlider" type="range" min="0" max="10000000" step="1000" value="10000000" class="range-input" aria-label="Maximum budget" />
+                </div>
+
+                <!-- Aligned Milestone Ticks (Inset by thumb radius 7px to match thumb centers) -->
+                <div class="relative h-6 mt-0.5 mx-[7px] select-none">
+                  <button type="button" data-tick="0" style="left: 0%;" class="budget-tick tick-start absolute top-0 flex flex-col items-start text-[10px] font-sans tabular-nums text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 transition">
+                    <span class="w-px h-1.5 bg-slate-300 dark:bg-slate-600 mb-0.5"></span>
+                    <span>₱0</span>
+                  </button>
+                  <button type="button" data-tick="1000000" style="left: 10%;" class="budget-tick -translate-x-1/2 absolute top-0 flex flex-col items-center text-[10px] font-sans tabular-nums text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 transition">
+                    <span class="w-px h-1.5 bg-slate-300 dark:bg-slate-600 mb-0.5"></span>
+                    <span>₱1M</span>
+                  </button>
+                  <button type="button" data-tick="2000000" style="left: 20%;" class="budget-tick -translate-x-1/2 absolute top-0 flex flex-col items-center text-[10px] font-sans tabular-nums text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 transition">
+                    <span class="w-px h-1.5 bg-slate-300 dark:bg-slate-600 mb-0.5"></span>
+                    <span>₱2M</span>
+                  </button>
+                  <button type="button" data-tick="5000000" style="left: 50%;" class="budget-tick -translate-x-1/2 absolute top-0 flex flex-col items-center text-[10px] font-sans tabular-nums text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 transition">
+                    <span class="w-px h-1.5 bg-slate-300 dark:bg-slate-600 mb-0.5"></span>
+                    <span>₱5M</span>
+                  </button>
+                  <button type="button" data-tick="10000000" style="left: 100%;" class="budget-tick tick-end -translate-x-full absolute top-0 flex flex-col items-end text-[10px] font-sans tabular-nums text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 transition">
+                    <span class="w-px h-1.5 bg-slate-300 dark:bg-slate-600 mb-0.5"></span>
+                    <span>₱10M+</span>
+                  </button>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2 mt-1.5">
+                  <div class="relative">
+                    <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 font-sans text-xs pointer-events-none">₱</span>
+                    <input id="minInput" type="text" inputmode="numeric" autocomplete="off" value="0" aria-label="Minimum budget value"
+                      class="w-full pl-6 pr-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-sans tabular-nums text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
+                  </div>
+                  <div class="relative">
+                    <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 font-sans text-xs pointer-events-none">₱</span>
+                    <input id="maxInput" type="text" inputmode="numeric" autocomplete="off" value="10,000,000" aria-label="Maximum budget value"
+                      class="w-full pl-6 pr-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-sans tabular-nums text-xs font-medium text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-end pt-3 mt-3 border-t border-slate-200/80 dark:border-slate-700/80">
+              <button id="closeFilterBtn" type="button" class="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition">Done</button>
+            </div>
+          </div>
         </div>
 
-        <div class="modal-body">
-            <p class="modal-lead">
-                An interactive geographic information system (GIS) for Philippine government ICT procurement notices published on <strong>PhilGEPS</strong>.
-
-                <em>(para makita niyo gaano kakurakot ang gobyerno at mga kumpanya)</em>
-            </p>
-
-            <div class="help-grid">
-                <div class="help-item">
-                    <strong>EXPLORE BY AGENCY OR ITEMS</strong>
-                    <p>By default, you can pan around the map to see which government agencies are procuring across the Philippines, or use the search bar to look up specific items (like <em>laptop</em>, <em>printer</em>, or a Bid/Award ID) and check where they’re being bought. You can also click the <em>award</em> button to view the full details of a contract on the PhilGEPS website.</p>
-                </div>
-
-                <div class="help-item">
-                    <strong>PRICE ANALYTICS AND COMPARISONS</strong>
-                    <p>Once you search for an item, you’ll see a quick price summary on the right with the lowest, median, and highest budgets (and sometimes green and red pins on the map for lowest or highest per-item budget)
-                    </p><p></p>
-                    <p>You can also click on any two cards to drag or add them to the comparison slots to compare their prices side by side.</p>
-                </div>
-                <div class="help-item">
-                    <strong>CLARIFICATION ON PER-ITEM VS WHOLE LOT</strong>
-                    <p>When a contract lists individual quantities, you’ll see a <em>Per-item (est.)</em> unit price. When items are bundled together without a unit breakdown, you’ll see the <em>Whole lot</em> total instead. Keep in mind that all figures shown are indicative budgets, not the final amounts paid.</p>
-                </div>
-            </div>
+        <!-- Mobile/Tablet Theme Toggle (Single-row aligned with Logo & Search) -->
+        <button id="mobileThemeBtn" type="button" title="Toggle light/dark theme" aria-label="Toggle theme" aria-pressed="false"
+          class="lg:hidden glass-panel shadow-float dark:shadow-float-dark w-[46px] h-[46px] md:w-[50px] md:h-[50px] rounded-2xl flex items-center justify-center text-slate-700 dark:text-slate-200 hover:border-blue-400 transition shrink-0">
+          <svg class="hidden dark:block w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>
+          </svg>
+          <svg class="block dark:hidden w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+          </svg>
+        </button>
+      </div>
     </div>
-</div>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="script.js"></script>
+    <!-- Top-Right Theme Button (Desktop) -->
+    <div id="top-right" class="fixed top-3.5 right-3.5 z-[1000] hidden lg:flex items-center gap-2 pointer-events-auto">
+      <button id="themeToggleBtn" type="button" title="Toggle light/dark theme" aria-label="Toggle theme" aria-pressed="false"
+        class="glass-panel shadow-float dark:shadow-float-dark w-10 h-10 rounded-2xl flex items-center justify-center text-slate-700 dark:text-slate-200 hover:border-blue-400 transition">
+        <svg id="themeIconSun" class="hidden dark:block w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>
+        </svg>
+        <svg id="themeIconMoon" class="block dark:hidden w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+        </svg>
+      </button>
+    </div>
 
-<script>
-(function () {
-    var clearBtn = document.getElementById('clearF');
-    var fcount = document.getElementById('fcount');
-    var itemInput = document.getElementById('item');
-    var agencyInput = document.getElementById('q');
-    var minB = document.getElementById('minb');
-    var maxB = document.getElementById('maxb');
-    var minInput = document.getElementById('minInput');
-    var maxInput = document.getElementById('maxInput');
-    var selectIds = ['f-region', 'f-province', 'f-city', 'f-category', 'f-status'];
+    <!-- Compact Hover-to-Reveal Legend Button -->
+    <div id="legendCard" tabindex="0" role="button" aria-expanded="false" aria-label="Map Legend"
+      class="legend-pill pointer-events-auto select-none">
+      <div class="legend-trigger flex items-center justify-center text-slate-700 dark:text-slate-200 transition cursor-pointer">
+        <svg class="w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/>
+          <path d="M12 16v-4"/>
+          <path d="M12 8h.01"/>
+        </svg>
+      </div>
 
-    function toTitleCase(str) {
-        var trimmed = (str || '').trim();
-        if (!trimmed) return '';
+      <div class="legend-popover glass-panel shadow-float dark:shadow-float-dark rounded-2xl px-3.5 py-2.5 text-[11px] space-y-2 border border-slate-200/90 dark:border-slate-700/90">
+        <div class="font-medium text-slate-800 dark:text-slate-100 whitespace-nowrap" id="modeLabel">View by: Agency Location</div>
+        <div id="legendItems" class="grid grid-cols-2 gap-x-4 gap-y-1.5 text-slate-600 dark:text-slate-300 border-t border-slate-200/70 dark:border-slate-700/70 pt-1.5">
+          <span class="inline-flex items-center gap-1.5 whitespace-nowrap"><i class="w-2 h-2 rounded-full bg-blue-600 inline-block shrink-0"></i> Agency</span>
+          <span class="inline-flex items-center gap-1.5 whitespace-nowrap"><i class="w-2 h-2 rounded-full bg-amber-500 inline-block shrink-0"></i> Selected</span>
+        </div>
+      </div>
+    </div>
+  </div>
 
-        var keepUpper = /^(lan|wan|ict|it|pc|ups|led|lcd|usb|hdmi|vga|ssd|hdd|ram|cpu|gpu|cctv|dvr|nvr|wifi|voip|ip|id|ncr|car|barmm|dpwh|bir|lgu|deped|doh|dilg|dost|dict|lto|mtrcb|sec|sss|gsis|pnp|afp|bfp|bjmp|ched|tesda|neda|dbm|dof|dti|dole|denr|da|dar|dswd|dot|dotr|doe|psa|coa|csc|comelec|deo|rhu|i|ii|iii|iv|v|vi|vii|viii|ix|x|xi|xii)$/i;
-        var minorWords = /^(a|an|the|and|but|or|for|nor|on|at|to|from|by|in|of|with)$/i;
+  <!-- Bottom-Edge Comparison Dock (Bottom-left on desktop, docked bottom edge on mobile/tablet) -->
+  <div id="compareDockWrap" class="compare-dock-wrap pointer-events-none">
+    <div id="compareDock"
+      class="pointer-events-auto compare-dock glass-panel shadow-float dark:shadow-float-dark rounded-2xl border border-slate-200/90 dark:border-slate-700/90 overflow-hidden transition-all">
 
-        return trimmed.toLowerCase().replace(/\b([a-z0-9']+)\b/g, function (word, _, offset, full) {
-            if (word === 'philgeps') return 'PhilGEPS';
-            if (keepUpper.test(word)) return word.toUpperCase();
-            var prevChar = offset > 0 ? full.charAt(offset - 1) : '';
-            var afterBoundary = offset === 0 || prevChar === '-' || prevChar === '(' || prevChar === '/' || prevChar === ':';
-            if (!afterBoundary && minorWords.test(word)) return word;
-            return word.charAt(0).toUpperCase() + word.slice(1);
-        });
-    }
+      <div id="dockHeader" role="button" tabindex="0" aria-expanded="false"
+        class="px-3.5 py-2.5 flex items-center justify-between cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="w-5 h-5 rounded-lg bg-indigo-50 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300 flex items-center justify-center shrink-0">
+            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/>
+            </svg>
+          </span>
+          <span id="dockTitleText" class="text-xs font-medium text-slate-900 dark:text-white truncate">Compare</span>
+          <span id="dockCount" class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 tabular-nums shrink-0">(0)</span>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <button id="clearCompareBtn" type="button" hidden class="text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:underline">Clear</button>
+          <svg id="dockArrow" class="w-3.5 h-3.5 text-slate-500 dark:text-slate-300 transition-transform" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="18 15 12 9 6 15"/>
+          </svg>
+        </div>
+      </div>
 
-    // 1. Show Reset immediately when any filter has input or non-default selection
-    function hasActiveFilters() {
-        if (itemInput && itemInput.value.trim() !== '') return true;
-        if (agencyInput && agencyInput.value.trim() !== '') return true;
-        if (fcount && fcount.textContent.trim() !== '') return true;
+      <div id="dockBody" hidden class="px-3.5 pb-3.5 pt-2.5 border-t border-slate-200/70 dark:border-slate-700/70 space-y-2.5">
+        <div class="grid grid-cols-2 gap-2.5">
+          <div id="slotA" data-slot="0" class="tray-slot rounded-xl border border-dashed border-slate-300 dark:border-slate-600 p-2.5 min-h-[60px] flex flex-col justify-center text-left transition cursor-pointer"></div>
+          <div id="slotB" data-slot="1" class="tray-slot rounded-xl border border-dashed border-slate-300 dark:border-slate-600 p-2.5 min-h-[60px] flex flex-col justify-center text-left transition cursor-pointer"></div>
+        </div>
+        <button id="launchCompareBtn" type="button" disabled
+          class="w-full py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:pointer-events-none text-white text-xs font-medium shadow-sm transition">
+          Compare Selected Locations
+        </button>
+      </div>
+    </div>
+  </div>
 
-        for (var i = 0; i < selectIds.length; i++) {
-            var sel = document.getElementById(selectIds[i]);
-            if (sel && sel.selectedIndex > 0 && sel.value !== '') return true;
-        }
+  <!-- Results & Benchmark Panel (Floating right rail on desktop; stacked cleanly below map on mobile/tablet) -->
+  <aside id="rightRail" aria-label="Results and Price Benchmark"
+    class="right-rail pointer-events-none transition-transform duration-300 ease-out">
 
-        var defaultMin = minB ? (parseFloat(minB.min) || 1000) : 1000;
-        var defaultMax = maxB ? (parseFloat(maxB.max) || 10000000) : 10000000;
-        var curMin = minInput ? parseFloat(minInput.value) : (minB ? parseFloat(minB.value) : defaultMin);
-        var curMax = maxInput ? parseFloat(maxInput.value) : (maxB ? parseFloat(maxB.value) : defaultMax);
+    <!-- Collapse Handle Tab on Left Edge of Rail (Desktop only) -->
+    <button id="railToggleBtn" type="button" title="Toggle results panel" aria-label="Toggle results panel" aria-expanded="true"
+      class="hidden lg:flex pointer-events-auto absolute -left-8 top-6 w-8 h-14 glass-panel shadow-float dark:shadow-float-dark rounded-l-xl border-r-0 items-center justify-center text-slate-600 dark:text-slate-300 hover:text-blue-600 transition">
+      <svg id="railChevron" class="w-4 h-4 transition-transform" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polyline points="9 18 15 12 9 6"/>
+      </svg>
+    </button>
 
-        if (!isNaN(curMin) && curMin > defaultMin) return true;
-        if (!isNaN(curMax) && curMax < defaultMax) return true;
+    <div class="pointer-events-auto glass-panel shadow-float dark:shadow-float-dark rounded-3xl flex flex-col h-full overflow-hidden">
 
-        return false;
-    }
+      <!-- Rail Header with Expandable Sort Toggle & Mobile Collapse Button -->
+      <div class="px-4 py-3 border-b border-slate-200/80 dark:border-slate-700/80 shrink-0 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <span id="railKicker" class="text-[10px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400 block">Agency Locations</span>
+            <h2 id="railHeadline" class="text-sm font-bold text-slate-900 dark:text-white truncate">Loading locations…</h2>
+          </div>
 
-    function syncReset() {
-        if (!clearBtn) return;
-        clearBtn.hidden = !hasActiveFilters();
-    }
+          <div class="flex items-center gap-1.5 shrink-0">
+            <!-- Sort Toggle Button -->
+            <button id="sortToggleBtn" type="button" aria-expanded="false" aria-controls="sortBar"
+              class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:border-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition shrink-0">
+              <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/>
+              </svg>
+              <span>Sort</span>
+            </button>
 
-    [itemInput, agencyInput, minB, maxB, minInput, maxInput].forEach(function (el) {
-        if (!el) return;
-        el.addEventListener('input', syncReset);
-        el.addEventListener('change', syncReset);
-    });
+            <!-- Mobile/Tablet Collapse/Expand Toggle at Top of Results Panel -->
+            <button id="mobileRailCollapseBtn" type="button" aria-expanded="true" aria-controls="railContentBody"
+              class="lg:hidden flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:border-blue-400 transition shrink-0">
+              <span id="mobileRailCollapseText">Hide</span>
+              <svg id="mobileRailCollapseChevron" class="w-3.5 h-3.5 transition-transform" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="18 15 12 9 6 15"/>
+              </svg>
+            </button>
+          </div>
+        </div>
 
-    selectIds.forEach(function (id) {
-        var sel = document.getElementById(id);
-        if (sel) sel.addEventListener('change', syncReset);
-    });
+        <!-- Collapsible Single-Row Interactive Sort Controls -->
+        <div id="sortBar" hidden class="sort-bar-row pt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+          <button type="button" data-sort="price" class="sort-pill"></button>
+          <button type="button" data-sort="type" class="sort-pill"></button>
+          <button type="button" data-sort="alpha" class="sort-pill"></button>
+          <button type="button" data-sort="region" class="sort-pill"></button>
+        </div>
+      </div>
 
-    var clearSearchBtn = document.getElementById('clear-search');
-    if (clearSearchBtn) {
-        clearSearchBtn.addEventListener('click', function () { setTimeout(syncReset, 0); });
-    }
-    if (clearBtn) {
-        clearBtn.addEventListener('click', function () { setTimeout(syncReset, 0); });
-    }
-    if (fcount) {
-        new MutationObserver(syncReset).observe(fcount, {
-            childList: true,
-            characterData: true,
-            subtree: true
-        });
-    }
-    syncReset();
+      <!-- Scrollable Rail Content -->
+      <div id="railContentBody" class="flex-1 overflow-y-auto custom-scroll p-3.5 space-y-3.5">
 
-    // 2. Compact styled autocomplete with Title Case (max 6 items; stays closed after selection)
-    // 2. Compact styled autocomplete with Title Case (scrollable for agency; stays closed after selection)
-    function attachAutocomplete(inputId, listId, maxItems) {
-        var input = document.getElementById(inputId);
-        var datalist = document.getElementById(listId);
-        if (!input || !datalist) return;
+        <div id="truncatedBanner" hidden class="rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/30 px-3 py-2 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+          Results capped at 5,000 item lines — try a more specific search or location filter.
+        </div>
 
-        var clearAgencyBtn = inputId === 'q' ? document.getElementById('clear-agency') : null;
+        <!-- Dynamic Benchmark Summary Card (Visible during Item Search) -->
+        <section id="benchmarkSection" hidden class="rounded-2xl bg-slate-50/90 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 p-3.5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Price Summary</span>
+            <div class="inline-flex rounded-xl bg-slate-200/70 dark:bg-slate-900/80 p-0.5 text-[11px] font-semibold" role="tablist" aria-label="Pricing basis">
+              <button type="button" data-basis="per_item" class="basis-tab px-2.5 py-1 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm transition">
+                Per item <span id="countPerItem" class="text-[10px] opacity-75">0</span>
+              </button>
+              <button type="button" data-basis="whole_lot" class="basis-tab px-2.5 py-1 rounded-lg text-slate-600 dark:text-slate-400 transition">
+                Whole lot <span id="countWholeLot" class="text-[10px] opacity-75">0</span>
+              </button>
+            </div>
+          </div>
 
-        function syncClearBtn() {
-            if (!clearAgencyBtn) return;
-            var hasVal = input.value.trim() !== '';
-            input.classList.toggle('has-value', hasVal);
-            clearAgencyBtn.hidden = !hasVal;
-        }
+          <!-- 3-Column KPI Strip -->
+          <div id="kpiStrip" class="grid grid-cols-3 gap-2"></div>
 
-        if (clearAgencyBtn) {
-            clearAgencyBtn.addEventListener('click', function (e) {
-                e.stopPropagation();
-                input.value = '';
-                lastSelectedValue = null;
-                syncClearBtn();
-                closeMenu();
-                input.dispatchEvent(new Event('input', { bubbles: true }));
-                input.dispatchEvent(new Event('change', { bubbles: true }));
-                input.focus();
-            });
-        }
+          <!-- Lowest & Highest Cards -->
+          <div id="extremeCards" class="space-y-2"></div>
 
-        var menu = document.createElement('ul');
-        menu.className = 'ac-menu';
-        menu.setAttribute('role', 'listbox');
-        menu.hidden = true;
-        input.closest('.ac-anchor').appendChild(menu);
+          <!-- Collapsible Regional Breakdown (Collapsed by default) -->
+          <details id="regionalDetails" class="group rounded-xl bg-white/70 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700/70 p-2.5">
+            <summary class="flex items-center justify-between cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-200 list-none">
+              <span id="regionalSummaryTitle">Regional breakdown</span>
+              <svg class="w-3.5 h-3.5 text-slate-400 transition-transform group-open:rotate-180" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"/>
+              </svg>
+            </summary>
+            <div id="regionalBars" class="mt-2.5 space-y-2.5 pt-2 border-t border-slate-200/60 dark:border-slate-700/60"></div>
+          </details>
 
-        // Keep input focused when clicking/dragging the dropdown scrollbar
-        menu.addEventListener('mousedown', function (e) {
-            e.preventDefault();
-        });
+          <p id="benchmarkFootnote" class="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
+            Unit estimates derived from line-item quantities.
+          </p>
+        </section>
 
-        // Scroll the dropdown list itself instead of the outer sidebar
-        menu.addEventListener('wheel', function (e) {
-            if (menu.scrollHeight > menu.clientHeight) {
-                e.stopPropagation();
-            }
-        }, { passive: true });
+        <!-- Ranked Locations List -->
+        <div id="locationList" class="space-y-2.5" role="list"></div>
+      </div>
+    </div>
+  </aside>
 
-        var activeIdx = -1;
-        var currentMatches = [];
-        var lastSelectedValue = null;
+  <!-- Slide-Over Full Contracts Drawer -->
+  <div id="drawerBackdrop" hidden class="fixed inset-0 bg-slate-950/40 backdrop-blur-[2px] z-[1160] transition-opacity"></div>
+  <section id="contractDrawer" hidden aria-label="Agency Contracts Drawer" role="dialog" aria-modal="true"
+    class="fixed top-0 right-0 bottom-0 w-[680px] max-w-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl z-[1180] flex flex-col">
 
-        function closeMenu() {
-            menu.hidden = true;
-            activeIdx = -1;
-        }
+    <div class="px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4 shrink-0">
+      <div class="min-w-0">
+        <span class="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">Procuring Entity Records</span>
+        <h2 id="drawerTitle" class="text-base sm:text-lg font-bold text-slate-900 dark:text-white mt-0.5 leading-snug">Agency Name</h2>
+        <p id="drawerAddress" class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Address</p>
+      </div>
+      <button id="closeDrawerBtn" type="button"
+        class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition shrink-0">
+        Close
+      </button>
+    </div>
 
-        function selectValue(val) {
-            var formatted = toTitleCase(val);
-            lastSelectedValue = formatted;
-            input.value = formatted;
-            syncClearBtn();
-            closeMenu();
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-            input.dispatchEvent(new Event('change', { bubbles: true }));
-        }
+    <div class="px-4 sm:px-6 py-2.5 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300 shrink-0">
+      <span id="drawerSummaryCount" class="font-semibold">0 contracts</span>
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium bg-[#ecfdf5] text-[#047857] border border-[#a7f3d0] dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30">Per-item est.</span>
+        <span>Independent unit estimate</span>
+        <span>·</span>
+        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium bg-[#fef3c7] text-[#b45309] border border-[#fde68a] dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30">Whole lot</span>
+        <span>Full bundle / shared ABC</span>
+      </div>
+    </div>
 
-        function renderMenu() {
-            syncClearBtn();
-            if (lastSelectedValue !== null && input.value === lastSelectedValue) {
-                closeMenu();
-                return;
-            }
-            lastSelectedValue = null;
+    <div id="drawerBody" class="flex-1 overflow-y-auto custom-scroll p-4 sm:p-6 space-y-5"></div>
+  </section>
 
-            var q = input.value.trim().toLowerCase();
-            var all = Array.prototype.map.call(datalist.options, function (opt) {
-                return opt.value;
-            }).filter(Boolean);
+  <!-- Side-by-Side Comparison Modal -->
+  <div id="compareModal" hidden role="dialog" aria-modal="true" aria-labelledby="compareModalTitle"
+    class="fixed inset-0 z-[1200] flex items-center justify-center p-3 sm:p-4 bg-slate-950/50 backdrop-blur-[2px]">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+      <div class="px-4 sm:px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 shrink-0">
+        <div class="min-w-0">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">Benchmark Comparison</span>
+          <h2 id="compareModalTitle" class="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">Side-by-Side Location Pricing</h2>
+        </div>
+        <button id="closeCompareModalBtn" type="button"
+          class="px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition shrink-0">
+          Close
+        </button>
+      </div>
+      <div class="px-4 sm:px-6 py-2 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 shrink-0">
+        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium bg-[#ecfdf5] text-[#047857] border border-[#a7f3d0] dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30">Per-item est.</span>
+        <span>Line-item unit estimate</span>
+        <span>·</span>
+        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium bg-[#fef3c7] text-[#b45309] border border-[#fde68a] dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30">Whole lot</span>
+        <span>Full bundle budget (indicative budgets, not amounts paid)</span>
+      </div>
+      <div id="compareModalBody" class="flex-1 min-h-0 flex flex-col overflow-y-auto md:overflow-hidden p-4 sm:p-6"></div>
+    </div>
+  </div>
 
-            currentMatches = q
-                ? all.filter(function (v) { return v.toLowerCase().indexOf(q) !== -1; })
-                : all;
-
-            if (maxItems && maxItems > 0) {
-                currentMatches = currentMatches.slice(0, maxItems);
-            }
-            menu.innerHTML = '';
-            activeIdx = -1;
-
-            if (!currentMatches.length) {
-                closeMenu();
-                return;
-            }
-
-            currentMatches.forEach(function (val, idx) {
-                var displayVal = toTitleCase(val);
-                var li = document.createElement('li');
-                li.className = 'ac-item';
-                li.setAttribute('role', 'option');
-                li.textContent = displayVal;
-                if (val.toLowerCase() === q || displayVal.toLowerCase() === q) {
-                    li.classList.add('selected');
-                }
-
-                li.addEventListener('mousedown', function (e) {
-                    e.preventDefault();
-                    selectValue(val);
-                });
-                li.addEventListener('mouseenter', function () {
-                    setActive(idx);
-                });
-                menu.appendChild(li);
-            });
-
-            menu.hidden = false;
-        }
-
-        function setActive(idx) {
-            var items = menu.querySelectorAll('.ac-item');
-            items.forEach(function (el, i) {
-                el.classList.toggle('active', i === idx);
-            });
-            activeIdx = idx;
-        }
-
-        input.addEventListener('focus', renderMenu);
-        input.addEventListener('input', renderMenu);
-        input.addEventListener('blur', function () {
-            setTimeout(closeMenu, 120);
-        });
-
-        input.addEventListener('keydown', function (e) {
-            if (menu.hidden) {
-                if (e.key === 'ArrowDown') renderMenu();
-                return;
-            }
-            if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setActive((activeIdx + 1) % currentMatches.length);
-            } else if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setActive((activeIdx - 1 + currentMatches.length) % currentMatches.length);
-            } else if (e.key === 'Enter' && activeIdx >= 0) {
-                e.preventDefault();
-                selectValue(currentMatches[activeIdx]);
-            } else if (e.key === 'Escape') {
-                closeMenu();
-            }
-        });
-
-        if (clearBtn) {
-            clearBtn.addEventListener('click', function () {
-                setTimeout(function () {
-                    lastSelectedValue = null;
-                    syncClearBtn();
-                }, 0);
-            });
-        }
-
-        syncClearBtn();
-    }
-
-
-    attachAutocomplete('item', 'itemlist', 0);
-    attachAutocomplete('q', 'agencylist', 0);
-
-    // 3. Apply Title Case to <select> option labels (keeps underlying option.value intact)
-    function formatSelectOptions(sel) {
-        if (!sel) return;
-        Array.prototype.forEach.call(sel.options, function (opt) {
-            var formatted = toTitleCase(opt.textContent);
-            if (formatted && opt.textContent !== formatted) {
-                opt.textContent = formatted;
-            }
-        });
-    }
-
-    selectIds.forEach(function (id) {
-        var sel = document.getElementById(id);
-        if (!sel) return;
-        formatSelectOptions(sel);
-        new MutationObserver(function () {
-            formatSelectOptions(sel);
-        }).observe(sel, { childList: true, subtree: true });
-    });
-
-    // 4. Keep the violet slider fill synced on user drag and programmatic resets
-    var sliderWrap = minB && minB.closest('.range-slider');
-
-    function syncSliderFill() {
-        if (!minB || !maxB || !sliderWrap) return;
-        var min = parseFloat(minB.min) || 0;
-        var max = parseFloat(minB.max) || 100;
-        var v1 = Math.min(parseFloat(minB.value) || min, parseFloat(maxB.value) || max);
-        var v2 = Math.max(parseFloat(minB.value) || min, parseFloat(maxB.value) || max);
-        var p1 = ((v1 - min) / (max - min)) * 100;
-        var p2 = ((v2 - min) / (max - min)) * 100;
-        sliderWrap.style.setProperty('--min-pct', p1 + '%');
-        sliderWrap.style.setProperty('--max-pct', p2 + '%');
-    }
-
-    function watchInputValue(el) {
-        if (!el) return;
-        var desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
-        if (desc && desc.set && desc.get) {
-            Object.defineProperty(el, 'value', {
-                get: function () { return desc.get.call(this); },
-                set: function (val) {
-                    desc.set.call(this, val);
-                    syncSliderFill();
-                    syncReset();
-                }
-            });
-        }
-        el.addEventListener('input', syncSliderFill);
-        el.addEventListener('change', syncSliderFill);
-    }
-
-    if (minB && maxB) {
-        watchInputValue(minB);
-        watchInputValue(maxB);
-        [minInput, maxInput].forEach(function (el) {
-            if (el) {
-                el.addEventListener('input', function () { setTimeout(syncSliderFill, 0); });
-                el.addEventListener('change', function () { setTimeout(syncSliderFill, 0); });
-            }
-        });
-        syncSliderFill();
-    }
-})();
-
-
-</script>
+  <!-- Leaflet JS -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="script.js?v=5"></script>
 </body>
 </html>

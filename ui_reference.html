@@ -1,0 +1,2033 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Who Buys What? — PhilGEPS ICT Procurement Map</title>
+
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: ['selector', '[data-theme="dark"]'],
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          boxShadow: {
+            'float': '0 10px 30px -6px rgba(15, 23, 42, 0.12), 0 4px 10px -3px rgba(15, 23, 42, 0.06)',
+            'float-dark': '0 14px 34px -6px rgba(0, 0, 0, 0.55), 0 4px 12px -2px rgba(0, 0, 0, 0.35)',
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    [hidden] {
+      display: none !important;
+    }
+
+    :root {
+      --bg-surface: rgba(255, 255, 255, 0.92);
+      --bg-surface-solid: #ffffff;
+      --bg-subtle: #f8fafc;
+      --bg-muted: #f1f5f9;
+      --border-color: rgba(226, 232, 240, 0.9);
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --accent-soft: #eff6ff;
+      --low-color: #059669;
+      --low-soft: #ecfdf5;
+      --high-color: #e11d48;
+      --high-soft: #fff1f2;
+      --lot-color: #b45309;
+      --lot-soft: #fffbeb;
+    }
+
+    [data-theme="dark"] {
+      --bg-surface: rgba(15, 23, 42, 0.90);
+      --bg-surface-solid: #0f172a;
+      --bg-subtle: #1e293b;
+      --bg-muted: #334155;
+      --border-color: rgba(51, 65, 85, 0.85);
+      --text-primary: #f8fafc;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #60a5fa;
+      --accent-soft: rgba(59, 130, 246, 0.16);
+      --low-color: #34d399;
+      --low-soft: rgba(16, 185, 129, 0.16);
+      --high-color: #fb7185;
+      --high-soft: rgba(244, 63, 94, 0.16);
+      --lot-color: #fbbf24;
+      --lot-soft: rgba(245, 158, 11, 0.16);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      width: 100%;
+      overflow: hidden;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      color: var(--text-primary);
+      background: var(--bg-subtle);
+    }
+
+    .glass-panel {
+      background: var(--bg-surface);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid var(--border-color);
+    }
+
+    /* Custom Scrollbars */
+    .custom-scroll::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .custom-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .custom-scroll::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.35);
+      border-radius: 9999px;
+    }
+    .custom-scroll::-webkit-scrollbar-thumb:hover {
+      background: rgba(148, 163, 184, 0.6);
+    }
+
+    /* Leaflet Overrides */
+    #map {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+    }
+
+    .leaflet-top.leaflet-left {
+      top: 106px;
+      left: 14px;
+    }
+
+    .leaflet-control-zoom,
+    .leaflet-reset-bar {
+      border: 1px solid var(--border-color) !important;
+      border-radius: 12px !important;
+      overflow: hidden;
+      box-shadow: 0 8px 24px -4px rgba(15, 23, 42, 0.12) !important;
+    }
+
+    .leaflet-control-zoom a,
+    .leaflet-reset-bar a {
+      background: var(--bg-surface-solid) !important;
+      color: var(--text-primary) !important;
+      border-bottom: 1px solid var(--border-color) !important;
+      width: 34px !important;
+      height: 34px !important;
+      line-height: 34px !important;
+      font-size: 16px !important;
+      display: flex !important;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .leaflet-reset-bar a {
+      border-bottom: none !important;
+    }
+
+    .leaflet-control-zoom a:hover,
+    .leaflet-reset-bar a:hover {
+      background: var(--bg-muted) !important;
+      color: var(--accent) !important;
+    }
+
+    .leaflet-control-attribution {
+      background: var(--bg-surface) !important;
+      color: var(--text-muted) !important;
+      font-size: 10px !important;
+      border-top-left-radius: 8px;
+      padding: 2px 8px !important;
+    }
+    .leaflet-control-attribution a {
+      color: var(--accent) !important;
+    }
+
+    /* Map Nodes */
+    .map-node-wrap {
+      background: transparent;
+      border: none;
+    }
+
+    .map-node {
+      display: block;
+      width: 16px;
+      height: 16px;
+      border-radius: 9999px;
+      border: 2.5px solid #ffffff;
+      box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.22), 0 3px 8px rgba(15, 23, 42, 0.35);
+      background: #2563eb;
+      transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.18s ease;
+    }
+
+    .map-node-wrap:hover .map-node {
+      transform: scale(1.25);
+    }
+
+    .map-node.tone-low {
+      background: #059669;
+      box-shadow: 0 0 0 5px rgba(16, 185, 129, 0.28), 0 3px 10px rgba(5, 150, 105, 0.45);
+    }
+
+    .map-node.tone-high {
+      background: #e11d48;
+      box-shadow: 0 0 0 5px rgba(244, 63, 94, 0.28), 0 3px 10px rgba(225, 29, 72, 0.45);
+    }
+
+    .map-node.is-active {
+      background: #f59e0b;
+      transform: scale(1.35);
+      box-shadow: 0 0 0 6px rgba(245, 158, 11, 0.35), 0 4px 12px rgba(15, 23, 42, 0.45);
+    }
+
+    /* Sleek Leaflet Popup */
+    .leaflet-popup-content-wrapper {
+      background: var(--bg-surface-solid) !important;
+      color: var(--text-primary) !important;
+      border: 1px solid var(--border-color) !important;
+      border-radius: 18px !important;
+      box-shadow: 0 20px 40px -10px rgba(15, 23, 42, 0.22) !important;
+      padding: 0 !important;
+    }
+
+    .leaflet-popup-content {
+      margin: 0 !important;
+      width: 330px !important;
+      max-width: 86vw !important;
+      font-family: 'Inter', sans-serif !important;
+    }
+
+    .leaflet-popup-tip {
+      background: var(--bg-surface-solid) !important;
+      border: 1px solid var(--border-color);
+    }
+
+    .leaflet-popup-close-button {
+      top: 12px !important;
+      right: 12px !important;
+      width: 26px !important;
+      height: 26px !important;
+      border-radius: 9999px !important;
+      background: var(--bg-muted) !important;
+      color: var(--text-secondary) !important;
+      display: flex !important;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px !important;
+      line-height: 1 !important;
+      padding: 0 !important;
+      transition: all 0.15s ease;
+    }
+
+    .leaflet-popup-close-button:hover {
+      background: var(--border-color) !important;
+      color: var(--text-primary) !important;
+    }
+
+    /* Dual Range Slider */
+    .range-slider-wrap {
+      position: relative;
+      height: 24px;
+      display: flex;
+      align-items: center;
+    }
+
+    .range-track {
+      position: absolute;
+      width: 100%;
+      height: 5px;
+      border-radius: 9999px;
+      background: var(--bg-muted);
+    }
+
+    .range-fill {
+      position: absolute;
+      height: 5px;
+      border-radius: 9999px;
+      background: var(--accent);
+    }
+
+    .range-input {
+      position: absolute;
+      width: 100%;
+      pointer-events: none;
+      -webkit-appearance: none;
+      appearance: none;
+      background: transparent;
+      margin: 0;
+    }
+
+    .range-input::-webkit-slider-thumb {
+      pointer-events: auto;
+      -webkit-appearance: none;
+      appearance: none;
+      width: 18px;
+      height: 18px;
+      border-radius: 9999px;
+      background: #ffffff;
+      border: 2.5px solid var(--accent);
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.2);
+      cursor: pointer;
+      transition: transform 0.12s ease;
+    }
+
+    .range-input::-webkit-slider-thumb:hover {
+      transform: scale(1.15);
+    }
+
+    .range-input::-moz-range-thumb {
+      pointer-events: auto;
+      width: 18px;
+      height: 18px;
+      border-radius: 9999px;
+      background: #ffffff;
+      border: 2.5px solid var(--accent);
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.2);
+      cursor: pointer;
+    }
+
+    /* Dragging state */
+    .loc-card.dragging {
+      opacity: 0.45;
+      transform: scale(0.98);
+    }
+
+    .tray-slot.drop-target {
+      border-color: var(--accent) !important;
+      background: var(--accent-soft) !important;
+    }
+
+    /* Hover-Expandable Compact Legend Pill */
+    .legend-pill .legend-expand {
+      max-height: 0;
+      max-width: 0;
+      opacity: 0;
+      overflow: hidden;
+      transition: max-height 0.22s ease, max-width 0.24s ease, opacity 0.18s ease, margin 0.18s ease, padding 0.18s ease;
+    }
+
+    .legend-pill:hover .legend-expand,
+    .legend-pill:focus-within .legend-expand,
+    .legend-pill.is-open .legend-expand {
+      max-height: 140px;
+      max-width: 320px;
+      opacity: 1;
+      margin-top: 8px;
+      padding-top: 8px;
+    }
+
+    @media (max-width: 768px) {
+      .leaflet-top.leaflet-left {
+        top: 144px;
+        left: 12px;
+      }
+    }
+  </style>
+</head>
+<body class="antialiased selection:bg-blue-500/20">
+
+  <!-- Full-Bleed Map Canvas -->
+  <div id="map" aria-label="Interactive PhilGEPS Procurement Map"></div>
+
+  <!-- Decoupled Top-Left Command Column (Brand + Omnisearch + Filter Popover) -->
+  <div id="top-left" class="fixed top-3.5 left-3.5 z-[1000] pointer-events-none flex flex-col items-start max-w-[calc(100vw-1.75rem)]">
+    
+    <!-- Row 1: Brand Pill + Omnisearch Bar (Locked in place, never shifts vertically) -->
+    <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pointer-events-auto max-w-full">
+      
+      <!-- Brand Pill -->
+      <button id="brandResetBtn" type="button" title="Reset view and search"
+        class="glass-panel shadow-float dark:shadow-float-dark rounded-2xl px-3.5 py-2 flex items-center gap-2.5 text-left transition hover:border-blue-400/60 shrink-0">
+        <span class="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm shrink-0">
+          <svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/>
+            <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/>
+          </svg>
+        </span>
+        <div class="leading-tight">
+          <div class="flex items-center gap-1.5">
+            <span class="font-bold text-sm tracking-tight text-slate-900 dark:text-white">Who Buys What?</span>
+            <span class="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-blue-50 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300">PhilGEPS ICT</span>
+          </div>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:block">Philippine Government ICT Procurement Map</p>
+        </div>
+      </button>
+
+      <!-- Unified Omnisearch + Filters Trigger -->
+      <div class="relative flex-1 sm:w-[430px] md:w-[490px]">
+        <div class="glass-panel shadow-float dark:shadow-float-dark rounded-2xl flex items-center px-3 py-1.5 gap-2 focus-within:ring-2 focus-within:ring-blue-500/40 transition">
+          <svg class="w-4 h-4 text-slate-400 shrink-0" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+          </svg>
+          <input id="omniSearch" type="text" autocomplete="off"
+            placeholder="Search laptop, printer, agency, or Bid/Award ID..."
+            class="w-full bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none py-1" />
+          
+          <button id="clearSearchBtn" type="button" hidden aria-label="Clear search"
+            class="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition">
+            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+
+          <div class="h-5 w-px bg-slate-200 dark:bg-slate-700 shrink-0"></div>
+
+          <button id="filterToggleBtn" type="button" aria-expanded="false"
+            class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition shrink-0">
+            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
+            </svg>
+            <span>Filters</span>
+            <span id="filterBadge" hidden class="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-blue-600 text-white">0</span>
+          </button>
+        </div>
+
+        <!-- Quick Suggestion Chips -->
+        <div class="flex items-center gap-1.5 mt-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          <span class="text-[11px] font-medium text-slate-600 dark:text-slate-300 bg-white/80 dark:bg-slate-900/80 backdrop-blur px-2 py-0.5 rounded-lg border border-slate-200/70 dark:border-slate-700/70 shrink-0">Try:</span>
+          <button type="button" data-chip="" class="quick-chip glass-panel text-[11px] font-semibold px-2.5 py-0.5 rounded-full text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-500/40 hover:border-blue-500 transition shrink-0">All Agencies</button>
+          <button type="button" data-chip="laptop" class="quick-chip glass-panel text-[11px] font-medium px-2.5 py-0.5 rounded-full text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition shrink-0">Laptops</button>
+          <button type="button" data-chip="printer" class="quick-chip glass-panel text-[11px] font-medium px-2.5 py-0.5 rounded-full text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition shrink-0">Printers</button>
+          <button type="button" data-chip="desktop" class="quick-chip glass-panel text-[11px] font-medium px-2.5 py-0.5 rounded-full text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition shrink-0">Desktops</button>
+          <button type="button" data-chip="monitor" class="quick-chip glass-panel text-[11px] font-medium px-2.5 py-0.5 rounded-full text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition shrink-0">Monitors</button>
+          <button type="button" data-chip="49975" class="quick-chip glass-panel text-[11px] font-mono font-medium px-2.5 py-0.5 rounded-full text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition shrink-0">Bid 49975</button>
+        </div>
+
+        <!-- Floating Filter Popover (Absolutely positioned so it never shifts top bars) -->
+        <div id="filterPopover" hidden
+          class="absolute left-0 top-full mt-2 glass-panel shadow-float dark:shadow-float-dark rounded-2xl p-4 w-full sm:w-[490px] border border-slate-200/90 dark:border-slate-700/90 z-50">
+          <div class="flex items-center justify-between pb-3 mb-3 border-b border-slate-200/80 dark:border-slate-700/80">
+            <div>
+              <h3 class="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-100">Refine Procurement Data</h3>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">Filter by location, ICT category, or budget detents</p>
+            </div>
+            <button id="resetFiltersBtn" type="button" class="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline">Reset all</button>
+          </div>
+
+          <div class="space-y-4 text-xs">
+            <!-- Location Cascading Selects -->
+            <div>
+              <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Location</label>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <select id="fRegion" class="w-full rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40">
+                  <option value="">All Regions</option>
+                </select>
+                <select id="fProvince" class="w-full rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40">
+                  <option value="">All Provinces</option>
+                </select>
+                <select id="fCity" class="w-full rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40">
+                  <option value="">All Cities</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Interactive Category Pills -->
+            <div>
+              <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Procurement Category</label>
+              <div id="categoryPills" class="flex flex-wrap gap-1.5"></div>
+            </div>
+
+            <!-- Dual Budget Range Slider (₱0 to ₱10M+ with Million Detents) -->
+            <div>
+              <div class="flex items-center justify-between mb-1">
+                <label class="font-semibold text-slate-700 dark:text-slate-300">Budget Range (ABC / Line)</label>
+                <span id="budgetReadout" class="font-mono text-[11px] font-semibold text-blue-600 dark:text-blue-400">₱0 – ₱10,000,000+</span>
+              </div>
+              <div class="range-slider-wrap my-1">
+                <div class="range-track"></div>
+                <div id="rangeFill" class="range-fill" style="left: 0%; right: 0%;"></div>
+                <input id="minSlider" type="range" min="0" max="10000000" step="100000" value="0" class="range-input" aria-label="Minimum budget" />
+                <input id="maxSlider" type="range" min="0" max="10000000" step="100000" value="10000000" class="range-input" aria-label="Maximum budget" />
+              </div>
+
+              <!-- Clickable Million-Peso Milestone Ticks -->
+              <div class="relative h-6 mt-0.5 select-none">
+                <button type="button" data-tick="0" style="left: 0%;" class="budget-tick -translate-x-0 absolute top-0 flex flex-col items-start text-[10px] font-mono text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 transition">
+                  <span class="w-px h-1.5 bg-slate-300 dark:bg-slate-600 mb-0.5"></span>
+                  <span>₱0</span>
+                </button>
+                <button type="button" data-tick="500000" style="left: 5%;" class="budget-tick -translate-x-1/2 absolute top-0 flex flex-col items-center text-[10px] font-mono text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 transition">
+                  <span class="w-px h-1.5 bg-slate-300 dark:bg-slate-600 mb-0.5"></span>
+                  <span>500k</span>
+                </button>
+                <button type="button" data-tick="1000000" style="left: 10%;" class="budget-tick -translate-x-1/2 absolute top-0 flex flex-col items-center text-[10px] font-mono text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 transition">
+                  <span class="w-px h-1.5 bg-slate-300 dark:bg-slate-600 mb-0.5"></span>
+                  <span>₱1M</span>
+                </button>
+                <button type="button" data-tick="2000000" style="left: 20%;" class="budget-tick -translate-x-1/2 absolute top-0 flex flex-col items-center text-[10px] font-mono text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 transition">
+                  <span class="w-px h-1.5 bg-slate-300 dark:bg-slate-600 mb-0.5"></span>
+                  <span>₱2M</span>
+                </button>
+                <button type="button" data-tick="5000000" style="left: 50%;" class="budget-tick -translate-x-1/2 absolute top-0 flex flex-col items-center text-[10px] font-mono text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 transition">
+                  <span class="w-px h-1.5 bg-slate-300 dark:bg-slate-600 mb-0.5"></span>
+                  <span>₱5M</span>
+                </button>
+                <button type="button" data-tick="10000000" style="left: 100%;" class="budget-tick -translate-x-full absolute top-0 flex flex-col items-end text-[10px] font-mono text-slate-500 hover:text-blue-600 dark:hover:text-blue-400 transition">
+                  <span class="w-px h-1.5 bg-slate-300 dark:bg-slate-600 mb-0.5"></span>
+                  <span>₱10M+</span>
+                </button>
+              </div>
+
+              <div class="grid grid-cols-2 gap-2 mt-1.5">
+                <div class="relative">
+                  <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 font-mono text-[11px]">₱</span>
+                  <input id="minInput" type="number" min="0" max="10000000" step="100000" value="0"
+                    class="w-full pl-6 pr-2 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
+                </div>
+                <div class="relative">
+                  <span class="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 font-mono text-[11px]">₱</span>
+                  <input id="maxInput" type="number" min="0" max="10000000" step="100000" value="10000000"
+                    class="w-full pl-6 pr-2 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500/40" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between pt-3 mt-3 border-t border-slate-200/80 dark:border-slate-700/80">
+            <span class="text-[11px] text-slate-500 dark:text-slate-400">Snaps to million milestones · Live map update</span>
+            <button id="closeFilterBtn" type="button" class="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition">Done</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Decoupled Top-Right Status & Theme Bar (Never affected by Filter Popover) -->
+  <div id="top-right" class="fixed top-3.5 right-3.5 z-[1000] hidden lg:flex items-center gap-2 pointer-events-auto">
+    <div class="glass-panel shadow-float dark:shadow-float-dark rounded-2xl px-3.5 py-2 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2">
+      <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+      <span>Data as of <strong class="font-semibold text-slate-900 dark:text-white">September 11, 2026</strong></span>
+    </div>
+
+    <button id="themeToggleBtn" type="button" title="Toggle light/dark theme" aria-label="Toggle theme"
+      class="glass-panel shadow-float dark:shadow-float-dark w-9 h-9 rounded-2xl flex items-center justify-center text-slate-700 dark:text-slate-200 hover:border-blue-400 transition">
+      <svg id="themeIconSun" class="hidden dark:block w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>
+      </svg>
+      <svg id="themeIconMoon" class="block dark:hidden w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+      </svg>
+    </button>
+  </div>
+
+  <!-- Bottom-Left Stack: Compact Hover-Expandable Legend + Collapsed Compare Dock -->
+  <div class="fixed bottom-3.5 left-3.5 z-[980] pointer-events-none flex flex-col items-start gap-2 max-w-[calc(100vw-1.75rem)]">
+    
+    <!-- Compact Hover-Expandable Legend Pill -->
+    <div id="legendCard" tabindex="0" role="region" aria-label="Map Legend"
+      class="legend-pill pointer-events-auto glass-panel shadow-float dark:shadow-float-dark rounded-2xl px-3 py-1.5 text-xs cursor-pointer select-none transition-all">
+      <div class="flex items-center gap-2">
+        <span id="legendDotsPreview" class="flex items-center -space-x-1">
+          <i class="w-2.5 h-2.5 rounded-full bg-blue-600 ring-1 ring-white dark:ring-slate-900 inline-block"></i>
+          <i class="w-2.5 h-2.5 rounded-full bg-amber-500 ring-1 ring-white dark:ring-slate-900 inline-block"></i>
+        </span>
+        <span class="font-semibold text-[11px] text-slate-700 dark:text-slate-200">Legend</span>
+        <svg class="w-3 h-3 text-slate-400" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="18 15 12 9 6 15"/>
+        </svg>
+      </div>
+      <div class="legend-expand border-t border-slate-200/70 dark:border-slate-700/70 space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300">
+        <div class="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
+          <span id="modeDot" class="w-2 h-2 rounded-full bg-blue-600"></span>
+          <span id="modeLabel">View by: Agency location</span>
+        </div>
+        <div id="legendItems" class="flex flex-col gap-1">
+          <span class="flex items-center gap-1.5"><i class="w-2.5 h-2.5 rounded-full bg-blue-600 inline-block"></i> Procuring Entity Pin</span>
+          <span class="flex items-center gap-1.5"><i class="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block"></i> Selected Location</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Floating Bottom-Left Comparison Dock (Starts Collapsed) -->
+    <div id="compareDock"
+      class="pointer-events-auto w-[340px] max-w-full glass-panel shadow-float dark:shadow-float-dark rounded-2xl border border-slate-200/90 dark:border-slate-700/90 overflow-hidden transition-all">
+      
+      <div id="dockHeader" class="px-3.5 py-2 flex items-center justify-between cursor-pointer hover:bg-slate-50/70 dark:hover:bg-slate-800/50 transition">
+        <div class="flex items-center gap-2">
+          <span class="w-5 h-5 rounded-lg bg-blue-600 text-white flex items-center justify-center text-[11px] font-bold">⇄</span>
+          <span class="text-xs font-bold text-slate-900 dark:text-white">Compare prices</span>
+          <span id="dockCount" class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300">0/2 selected</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <button id="clearCompareBtn" type="button" hidden class="text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:underline">Clear</button>
+          <svg id="dockChevron" class="w-4 h-4 text-slate-400 transition-transform" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="18 15 12 9 6 15"/>
+          </svg>
+        </div>
+      </div>
+
+      <div id="dockBody" hidden class="px-3.5 pb-3 pt-1.5 border-t border-slate-200/70 dark:border-slate-700/70 space-y-2.5">
+        <div class="grid grid-cols-2 gap-2">
+          <div id="slotA" data-slot="0" class="tray-slot rounded-xl border border-dashed border-slate-300 dark:border-slate-600 p-2 text-left transition cursor-pointer"></div>
+          <div id="slotB" data-slot="1" class="tray-slot rounded-xl border border-dashed border-slate-300 dark:border-slate-600 p-2 text-left transition cursor-pointer"></div>
+        </div>
+        <button id="launchCompareBtn" type="button" disabled
+          class="w-full py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:pointer-events-none text-white text-xs font-semibold shadow-sm transition">
+          Compare Selected Locations
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right Floating Results & Benchmark Rail -->
+  <aside id="rightRail"
+    class="fixed top-20 right-3.5 bottom-3.5 w-[380px] max-w-[calc(100vw-1.75rem)] z-[950] flex flex-col pointer-events-none transition-transform duration-300 ease-out">
+
+    <!-- Collapse Handle Tab on Left Edge of Rail -->
+    <button id="railToggleBtn" type="button" title="Toggle results panel" aria-label="Toggle results panel"
+      class="pointer-events-auto absolute -left-8 top-6 w-8 h-14 glass-panel shadow-float dark:shadow-float-dark rounded-l-xl border-r-0 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-blue-600 transition">
+      <svg id="railChevron" class="w-4 h-4 transition-transform" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="9 18 15 12 9 6"/>
+      </svg>
+    </button>
+
+    <div class="pointer-events-auto glass-panel shadow-float dark:shadow-float-dark rounded-3xl flex flex-col h-full overflow-hidden">
+      
+      <!-- Rail Header -->
+      <div class="px-4 py-3.5 border-b border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2 shrink-0">
+        <div>
+          <span id="railKicker" class="text-[10px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">Agency Locations</span>
+          <h2 id="railHeadline" class="text-sm font-bold text-slate-900 dark:text-white">10 locations found</h2>
+        </div>
+        <button id="mobileThemeBtn" type="button" aria-label="Toggle theme"
+          class="lg:hidden p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+          <svg class="w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Scrollable Rail Content -->
+      <div class="flex-1 overflow-y-auto custom-scroll p-3.5 space-y-3.5">
+        
+        <!-- Dynamic Benchmark Summary Card (Visible during Item Search) -->
+        <section id="benchmarkSection" hidden class="rounded-2xl bg-slate-50/90 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 p-3.5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Price Benchmark</span>
+            <div class="inline-flex rounded-xl bg-slate-200/70 dark:bg-slate-900/80 p-0.5 text-[11px] font-semibold">
+              <button type="button" data-basis="per_item" class="basis-tab px-2.5 py-1 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm transition">
+                Per item <span id="countPerItem" class="text-[10px] opacity-75">0</span>
+              </button>
+              <button type="button" data-basis="whole_lot" class="basis-tab px-2.5 py-1 rounded-lg text-slate-600 dark:text-slate-400 transition">
+                Whole lot <span id="countWholeLot" class="text-[10px] opacity-75">0</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 3-Column KPI Strip -->
+          <div id="kpiStrip" class="grid grid-cols-3 gap-2"></div>
+
+          <!-- Lowest & Highest Cards -->
+          <div id="extremeCards" class="space-y-2"></div>
+
+          <!-- Collapsible Regional Breakdown -->
+          <details id="regionalDetails" class="group rounded-xl bg-white/70 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700/70 p-2.5">
+            <summary class="flex items-center justify-between cursor-pointer text-xs font-semibold text-slate-700 dark:text-slate-200 list-none">
+              <span id="regionalSummaryTitle">Regional breakdown</span>
+              <svg class="w-3.5 h-3.5 text-slate-400 transition-transform group-open:rotate-180" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="6 9 12 15 18 9"/>
+              </svg>
+            </summary>
+            <div id="regionalBars" class="mt-2.5 space-y-2 pt-2 border-t border-slate-200/60 dark:border-slate-700/60"></div>
+          </details>
+
+          <p id="benchmarkFootnote" class="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
+            Unit estimates derived from line-item quantities.
+          </p>
+        </section>
+
+        <!-- Ranked Locations List -->
+        <div id="locationList" class="space-y-2.5"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Slide-Over Full Contracts Drawer -->
+  <div id="drawerBackdrop" hidden class="fixed inset-0 bg-slate-950/40 backdrop-blur-[2px] z-[1100] transition-opacity"></div>
+  <section id="contractDrawer" hidden aria-label="Agency Contracts Drawer"
+    class="fixed top-0 right-0 bottom-0 w-[680px] max-w-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl z-[1150] flex flex-col">
+    
+    <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4 shrink-0">
+      <div>
+        <span class="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">Procuring Entity Records</span>
+        <h2 id="drawerTitle" class="text-lg font-bold text-slate-900 dark:text-white mt-0.5">Agency Name</h2>
+        <p id="drawerAddress" class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Address</p>
+      </div>
+      <button id="closeDrawerBtn" type="button"
+        class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition">
+        Close
+      </button>
+    </div>
+
+    <div class="px-6 py-2.5 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300 shrink-0">
+      <span id="drawerSummaryCount" class="font-semibold">0 contracts</span>
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">Per-item est.</span>
+        <span>Independent unit estimate</span>
+        <span>·</span>
+        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">Whole lot</span>
+        <span>Full bundle / shared ABC</span>
+      </div>
+    </div>
+
+    <div id="drawerBody" class="flex-1 overflow-y-auto custom-scroll p-6 space-y-5"></div>
+  </section>
+
+  <!-- Side-by-Side Comparison Modal -->
+  <div id="compareModal" hidden class="fixed inset-0 z-[1200] flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-xs">
+    <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+      <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">Benchmark Comparison</span>
+          <h2 id="compareModalTitle" class="text-lg font-bold text-slate-900 dark:text-white">Side-by-Side Location Pricing</h2>
+        </div>
+        <button id="closeCompareModalBtn" type="button"
+          class="px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold transition">
+          Close
+        </button>
+      </div>
+      <div id="compareModalBody" class="flex-1 overflow-y-auto custom-scroll p-6"></div>
+    </div>
+  </div>
+
+  <!-- Leaflet JS -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+
+  <script>
+    // =========================================================================
+    // 1. Realistic Philippine ICT Procurement Dataset
+    // =========================================================================
+    const LOCATIONS = [
+      {
+        id: 101,
+        entity: "Pag-IBIG Fund Corporate Headquarters - Makati",
+        region: "NCR",
+        province: "Metro Manila",
+        city: "Makati City",
+        address: "20/F Petron MegaPlaza, 358 Sen. Gil J. Puyat Ave., Makati City, Metro Manila",
+        lat: 14.5614,
+        lon: 121.0242,
+        contracts: [
+          {
+            bid_ref: "50434",
+            award_no: "22933",
+            title: "Supply and Delivery of Enterprise Laptops for Regional Operations",
+            category: "Information Technology",
+            status: "Awarded",
+            published: "2026-08-19",
+            awardee: "Microgenesis Business Systems",
+            abc: 1120000,
+            items: [
+              { item: "Business Laptop 14-inch Core i7, 16GB RAM, 512GB SSD", item_name: "Notebook computers", qty: 20, uom: "Unit", item_budget: 1120000, comparable: true }
+            ]
+          },
+          {
+            bid_ref: "50434",
+            award_no: "22929",
+            title: "Procurement of High-Speed Duplex Document Scanners and Printers",
+            category: "Office Equipment & Supplies",
+            status: "Awarded",
+            published: "2026-08-14",
+            awardee: "Perfect Provision Incorporated",
+            abc: 485000,
+            items: [
+              { item: "Color Laser Multifunction Network Printer", item_name: "Multi function printers", qty: 10, uom: "Unit", item_budget: 340000, comparable: true },
+              { item: "27-inch IPS QHD Workstation Monitor", item_name: "LCD monitors", qty: 10, uom: "Unit", item_budget: 145000, comparable: true }
+            ]
+          }
+        ]
+      },
+      {
+        id: 102,
+        entity: "Philippine Rice Research Institute - Los Baños Branch",
+        region: "Region IV-A",
+        province: "Laguna",
+        city: "Los Baños",
+        address: "Pili Drive, UPLB Campus, College, Los Baños, Laguna",
+        lat: 14.1648,
+        lon: 121.2413,
+        contracts: [
+          {
+            bid_ref: "49975",
+            award_no: "22531",
+            title: "Procurement of ICT Equipment for Crop Science Laboratory",
+            category: "IT Equipment & Peripherals",
+            status: "Awarded",
+            published: "2026-07-30",
+            awardee: "Leyte Paperworld & IT Solutions",
+            abc: 129470,
+            items: [
+              { item: "Personal computers (Core i5, 16GB DDR4)", item_name: "Personal computers", qty: 2, uom: "Unit", item_budget: 79470, comparable: true },
+              { item: "Semi-Expendable ICT Equipment, Laptop 14-inch Core 5 120U, 16GB RAM, 512GB NVMe", item_name: "Notebook computers", qty: 1, uom: "Unit", item_budget: 50000, comparable: true }
+            ]
+          }
+        ]
+      },
+      {
+        id: 103,
+        entity: "Department of Public Works and Highways - Zamboanga del Sur 1st DEO",
+        region: "Region IX",
+        province: "Zamboanga del Sur",
+        city: "Pagadian City",
+        address: "Airport Road, Tiguma, Pagadian City, Zamboanga del Sur",
+        lat: 7.8257,
+        lon: 123.4370,
+        contracts: [
+          {
+            bid_ref: "49989",
+            award_no: "21735",
+            title: "26GJD0056 - Procurement of High-Performance Engineering CAD Workstation Laptop",
+            category: "IT Equipment & Peripherals",
+            status: "Awarded",
+            published: "2026-07-24",
+            awardee: "Zamboanga Tech Hub Corp.",
+            abc: 148000,
+            items: [
+              { item: "Mobile Workstation Laptop (Core i9, RTX GPU, 32GB RAM, 1TB SSD)", item_name: "Notebook computers", qty: 1, uom: "Unit", item_budget: 148000, comparable: true }
+            ]
+          }
+        ]
+      },
+      {
+        id: 109,
+        entity: "Department of Public Works and Highways - Zambales 2nd DEO",
+        region: "Region III",
+        province: "Zambales",
+        city: "Castillejos",
+        address: "Sitio Baring, San Nicolas, Castillejos, Zambales",
+        lat: 14.9333,
+        lon: 120.2000,
+        contracts: [
+          {
+            bid_ref: "44983",
+            award_no: "17743",
+            title: "PR2026070072 RFQ - ICT Package for Administrative & Engineering Sections",
+            category: "IT Equipment & Peripherals",
+            status: "Awarded",
+            published: "2026-07-10",
+            awardee: "Subic Bay Office & Tech Supply",
+            abc: 1640615,
+            items: [
+              { item: "Desktop Computer for Administrative use", item_name: "Desktop computers", qty: 1, uom: "Set", item_budget: 1640615, comparable: false },
+              { item: "Desktop Computer for Application use", item_name: "Desktop computers", qty: 4, uom: "Set", item_budget: 1640615, comparable: false },
+              { item: "Printer A4", item_name: "Inkjet printers", qty: 4, uom: "Unit", item_budget: 1640615, comparable: false },
+              { item: "Laptop Computer for Administrative use", item_name: "Notebook computers", qty: 4, uom: "Unit", item_budget: 1640615, comparable: false }
+            ]
+          }
+        ]
+      },
+      {
+        id: 104,
+        entity: "Department of Education - Division of Agusan del Sur",
+        region: "Region XIII",
+        province: "Agusan del Sur",
+        city: "Prosperidad",
+        address: "Government Center, Patin-ay, Prosperidad, Agusan del Sur",
+        lat: 8.5983,
+        lon: 125.9145,
+        contracts: [
+          {
+            bid_ref: "51102",
+            award_no: "23104",
+            title: "Supply of Teacher Laptops and Classroom Printers",
+            category: "IT Equipment & Peripherals",
+            status: "Awarded",
+            published: "2026-08-28",
+            awardee: "Datalan Communication Services",
+            abc: 1199700,
+            items: [
+              { item: "15.6-inch Educator Laptop (Ryzen 5, 16GB RAM, 512GB SSD)", item_name: "Notebook computers", qty: 30, uom: "Unit", item_budget: 1199700, comparable: true }
+            ]
+          }
+        ]
+      },
+      {
+        id: 105,
+        entity: "University of the Philippines Diliman",
+        region: "NCR",
+        province: "Metro Manila",
+        city: "Quezon City",
+        address: "Diliman Campus, Commonwealth Ave., Quezon City, Metro Manila",
+        lat: 14.6537,
+        lon: 121.0685,
+        contracts: [
+          {
+            bid_ref: "51546",
+            award_no: "27995",
+            title: "Procurement of ICT Equipment for College of Engineering Labs",
+            category: "Software & Licenses",
+            status: "Awarded",
+            published: "2026-07-30",
+            awardee: "Columbia Technologies Inc.",
+            abc: 460000,
+            items: [
+              { item: "Personal computers (Core i5 Lab Terminal)", item_name: "Personal computers", qty: 3, uom: "Unit", item_budget: 180000, comparable: true },
+              { item: "Personal computers (Core i7 Research Desktop)", item_name: "Personal computers", qty: 1, uom: "Unit", item_budget: 90000, comparable: true },
+              { item: "24-inch Full HD Ergonomic IPS Monitor", item_name: "LCD monitors", qty: 10, uom: "Unit", item_budget: 120000, comparable: true },
+              { item: "Personal computers (Compact Mini PC)", item_name: "Personal computers", qty: 1, uom: "Unit", item_budget: 70000, comparable: true }
+            ]
+          }
+        ]
+      },
+      {
+        id: 106,
+        entity: "Securities and Exchange Commission",
+        region: "NCR",
+        province: "Metro Manila",
+        city: "Mandaluyong City",
+        address: "SEC Headquarters, EDSA Greenhills, Mandaluyong City",
+        lat: 14.5889,
+        lon: 121.0567,
+        contracts: [
+          {
+            bid_ref: "51890",
+            award_no: "28412",
+            title: "Supply and Delivery of Enterprise Wi-Fi 6 Routers and Monitors",
+            category: "Networking & Telecom",
+            status: "Awarded",
+            published: "2026-09-02",
+            awardee: "Trends & Technologies Inc.",
+            abc: 640000,
+            items: [
+              { item: "Enterprise Dual-Band Wi-Fi 6 VPN Router", item_name: "Routers", qty: 16, uom: "Unit", item_budget: 416000, comparable: true },
+              { item: "27-inch 4K USB-C Docking Monitor", item_name: "LCD monitors", qty: 8, uom: "Unit", item_budget: 224000, comparable: true }
+            ]
+          }
+        ]
+      },
+      {
+        id: 107,
+        entity: "Municipality of Los Baños",
+        region: "Region IV-A",
+        province: "Laguna",
+        city: "Los Baños",
+        address: "New Municipal Building, National Highway, Brgy. Timugan, Los Baños, Laguna",
+        lat: 14.1704,
+        lon: 121.2229,
+        contracts: [
+          {
+            bid_ref: "50812",
+            award_no: "24019",
+            title: "Procurement of Office Laptops and Inkjet Printers for Assessor's Office",
+            category: "Office Equipment & Supplies",
+            status: "Awarded",
+            published: "2026-08-05",
+            awardee: "Calamba Office & Tech Depot",
+            abc: 320000,
+            items: [
+              { item: "14-inch Office Laptop (Core i5, 8GB RAM, 512GB SSD)", item_name: "Notebook computers", qty: 6, uom: "Unit", item_budget: 240000, comparable: true },
+              { item: "Continuous Ink Tank All-in-One Printer", item_name: "Inkjet printers", qty: 5, uom: "Unit", item_budget: 80000, comparable: true }
+            ]
+          }
+        ]
+      },
+      {
+        id: 110,
+        entity: "City Government of Cebu - Management Information & Computer Services",
+        region: "Region VII",
+        province: "Cebu",
+        city: "Cebu City",
+        address: "Cebu City Hall, Dr. Jose P. Rizal St., Brgy. Santo Niño, Cebu City",
+        lat: 10.2929,
+        lon: 123.9016,
+        contracts: [
+          {
+            bid_ref: "52310",
+            award_no: "29418",
+            title: "Procurement of Desktop Workstations and Network Printers for One-Stop Shop",
+            category: "IT Equipment & Peripherals",
+            status: "Awarded",
+            published: "2026-09-06",
+            awardee: "Ng Khai Development Corporation",
+            abc: 850000,
+            items: [
+              { item: "All-in-One Business Desktop PC (Core i5, 16GB RAM, 512GB SSD)", item_name: "Desktop computers", qty: 10, uom: "Unit", item_budget: 550000, comparable: true },
+              { item: "High-Speed Monochrome Workgroup Laser Printer", item_name: "Laser printers", qty: 10, uom: "Unit", item_budget: 300000, comparable: true }
+            ]
+          }
+        ]
+      },
+      {
+        id: 111,
+        entity: "City Government of Davao - City Information Technology Center",
+        region: "Region XI",
+        province: "Davao del Sur",
+        city: "Davao City",
+        address: "City Hall Drive, San Pedro St., Poblacion District, Davao City",
+        lat: 7.0644,
+        lon: 125.6081,
+        contracts: [
+          {
+            bid_ref: "52490",
+            award_no: "29755",
+            title: "Supply and Delivery of Ultra-Portable Laptops and 27-inch Monitors",
+            category: "IT Equipment & Peripherals",
+            status: "Awarded",
+            published: "2026-09-10",
+            awardee: "Davao Diamond Office & IT Supplies",
+            abc: 740000,
+            items: [
+              { item: "13.3-inch Ultrabook Laptop (Core i7, 16GB RAM, 512GB SSD)", item_name: "Notebook computers", qty: 10, uom: "Unit", item_budget: 560000, comparable: true },
+              { item: "27-inch Frameless IPS Office Monitor", item_name: "LCD monitors", qty: 12, uom: "Unit", item_budget: 180000, comparable: true }
+            ]
+          }
+        ]
+      }
+    ];
+
+    // Normalize first contract category on Pag-IBIG so all 4 category pills have items
+    LOCATIONS[0].contracts[0].category = "IT Equipment & Peripherals";
+
+    // =========================================================================
+    // 2. State & Formatting Helpers
+    // =========================================================================
+    const state = {
+      search: "",
+      region: "",
+      province: "",
+      city: "",
+      category: "",
+      minBudget: 0,
+      maxBudget: 10000000,
+      summaryBasis: "per_item",
+      selectedCompare: [], // [{ id, entity }]
+      dockExpanded: false,
+      railCollapsed: false,
+      activeLocationId: null,
+    };
+
+    const $ = id => document.getElementById(id);
+
+    const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[c]));
+
+    const peso = n => {
+      if (n == null || isNaN(n)) return "n/a";
+      const d = Math.abs(n) < 100 ? 2 : 0;
+      return "PHP " + Number(n).toLocaleString("en-PH", { minimumFractionDigits: d, maximumFractionDigits: d });
+    };
+
+    const pesoShort = n => {
+      if (n == null || isNaN(n)) return "n/a";
+      const abs = Math.abs(n);
+      if (abs >= 1e6) return "PHP " + (n / 1e6).toFixed(2).replace(/\.00$/, "") + "M";
+      if (abs >= 1e3) return "PHP " + (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k";
+      return peso(n);
+    };
+
+    const formatDate = str => {
+      if (!str) return "";
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str.trim());
+      const d = m ? new Date(+m[1], +m[2] - 1, +m[3]) : new Date(str);
+      return isNaN(d) ? str : d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+    };
+
+    const median = arr => {
+      if (!arr.length) return null;
+      const s = [...arr].sort((a, b) => a - b);
+      const mid = Math.floor(s.length / 2);
+      return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+    };
+
+    const SYNONYMS = {
+      laptop: ["laptop", "notebook", "mobile workstation"],
+      printer: ["printer", "inkjet", "laser", "multifunction"],
+      desktop: ["desktop", "personal computer", "workstation"],
+      computer: ["computer", "laptop", "notebook", "desktop", "personal computer"],
+      monitor: ["monitor", "display", "lcd", "4k"],
+      router: ["router", "wi-fi", "wifi", "network"]
+    };
+
+    function expandSearchTerms(raw) {
+      const q = raw.trim().toLowerCase();
+      if (!q) return [];
+      const cleanRef = q.replace(/^(bid|award)\s*[:#-]?\s*/i, "");
+      if (/^\d+$/.test(cleanRef)) return [cleanRef];
+      return SYNONYMS[q] || [q];
+    }
+
+    // =========================================================================
+    // 3. Map Initialization & Tile Layer Switching
+    // =========================================================================
+    const DEFAULT_VIEW = { center: [12.8797, 121.7740], zoom: 6 };
+    const map = L.map("map", {
+      center: DEFAULT_VIEW.center,
+      zoom: DEFAULT_VIEW.zoom,
+      minZoom: 5,
+      maxZoom: 18,
+      zoomControl: true
+    });
+
+    const TILES = {
+      light: L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", {
+        attribution: '&copy; OpenStreetMap &copy; CARTO',
+        subdomains: "abcd",
+        maxZoom: 19
+      }),
+      dark: L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
+        attribution: '&copy; OpenStreetMap &copy; CARTO',
+        subdomains: "abcd",
+        maxZoom: 19
+      })
+    };
+
+    let currentTileLayer = TILES.light.addTo(map);
+    const markersLayer = L.layerGroup().addTo(map);
+    const markerIndex = {};
+
+    // Custom Reset Zoom Control stacked directly under Leaflet's +/- zoom buttons
+    const ResetZoomControl = L.Control.extend({
+      options: { position: "topleft" },
+      onAdd() {
+        const container = L.DomUtil.create("div", "leaflet-bar leaflet-control leaflet-reset-bar");
+        const btn = L.DomUtil.create("a", "", container);
+        btn.href = "#";
+        btn.title = "Reset map zoom to Philippines";
+        btn.setAttribute("role", "button");
+        btn.setAttribute("aria-label", "Reset map zoom");
+        btn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>`;
+        L.DomEvent.disableClickPropagation(container);
+        L.DomEvent.on(btn, "click", e => {
+          L.DomEvent.preventDefault(e);
+          map.closePopup();
+          map.flyTo(DEFAULT_VIEW.center, DEFAULT_VIEW.zoom, { duration: 0.55 });
+        });
+        return container;
+      }
+    });
+    new ResetZoomControl().addTo(map);
+
+    function applyTheme(theme) {
+      document.documentElement.dataset.theme = theme;
+      map.removeLayer(currentTileLayer);
+      currentTileLayer = TILES[theme].addTo(map);
+      try { localStorage.setItem("wbw-theme", theme); } catch {}
+    }
+
+    // =========================================================================
+    // 4. Filter Dropdown Population & Filtering Engine
+    // =========================================================================
+    function populateFilterControls() {
+      const regions = [...new Set(LOCATIONS.map(l => l.region))].sort();
+      const provinces = [...new Set(LOCATIONS.filter(l => !state.region || l.region === state.region).map(l => l.province))].sort();
+      const cities = [...new Set(LOCATIONS.filter(l => (!state.region || l.region === state.region) && (!state.province || l.province === state.province)).map(l => l.city))].sort();
+
+      const fillSelect = (id, list, placeholder, current) => {
+        const el = $(id);
+        el.innerHTML = `<option value="">${placeholder}</option>` + list.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
+        el.value = list.includes(current) ? current : "";
+      };
+
+      fillSelect("fRegion", regions, "All Regions", state.region);
+      fillSelect("fProvince", provinces, "All Provinces", state.province);
+      fillSelect("fCity", cities, "All Cities", state.city);
+
+      // Render Category Pills with contract counts
+      const catCounts = {};
+      LOCATIONS.forEach(l => l.contracts.forEach(c => {
+        catCounts[c.category] = (catCounts[c.category] || 0) + 1;
+      }));
+      const categories = Object.keys(catCounts).sort();
+      const totalContracts = Object.values(catCounts).reduce((a, b) => a + b, 0);
+
+      const pillHtml = (val, label, count) => {
+        const active = state.category === val;
+        return `<button type="button" data-cat="${esc(val)}"
+          class="cat-pill px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition flex items-center gap-1.5 ${
+            active
+              ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-blue-400'
+          }">
+          <span>${esc(label)}</span>
+          <span class="text-[10px] px-1.5 py-0.2 rounded-full ${active ? 'bg-blue-500 text-white' : 'bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300'}">${count}</span>
+        </button>`;
+      };
+
+      $("categoryPills").innerHTML =
+        pillHtml("", "All Categories", totalContracts) +
+        categories.map(cat => pillHtml(cat, cat, catCounts[cat])).join("");
+
+      document.querySelectorAll(".cat-pill").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.category = btn.dataset.cat;
+          populateFilterControls();
+          renderApp(true);
+        });
+      });
+    }
+
+    function countActiveFilters() {
+      let n = 0;
+      if (state.region) n++;
+      if (state.province) n++;
+      if (state.city) n++;
+      if (state.category) n++;
+      if (state.minBudget > 0 || state.maxBudget < 10000000) n++;
+      const badge = $("filterBadge");
+      badge.textContent = n;
+      badge.hidden = n === 0;
+    }
+
+    function queryFilteredData() {
+      const terms = expandSearchTerms(state.search);
+      const isItemMode = terms.length > 0;
+      const results = [];
+
+      for (const loc of LOCATIONS) {
+        if (state.region && loc.region !== state.region) continue;
+        if (state.province && loc.province !== state.province) continue;
+        if (state.city && loc.city !== state.city) continue;
+
+        const matchedContracts = [];
+        const matchedLines = [];
+
+        for (const c of loc.contracts) {
+          if (state.category && c.category !== state.category) continue;
+
+          if (!isItemMode) {
+            if (c.abc < state.minBudget || (state.maxBudget < 10000000 && c.abc > state.maxBudget)) continue;
+            matchedContracts.push(c);
+          } else {
+            const cLines = c.items.filter(it => {
+              const unitEst = it.comparable ? it.item_budget / it.qty : it.item_budget;
+              if (unitEst < state.minBudget || (state.maxBudget < 10000000 && unitEst > state.maxBudget)) return false;
+              const hay = `${it.item} ${it.item_name} ${c.title} ${c.bid_ref} ${c.award_no} ${loc.entity}`.toLowerCase();
+              return terms.some(t => hay.includes(t));
+            });
+            if (cLines.length) {
+              matchedContracts.push({ ...c, items: cLines });
+              cLines.forEach(it => {
+                matchedLines.push({
+                  ...it,
+                  unit_budget: it.comparable ? it.item_budget / it.qty : null,
+                  bid_ref: c.bid_ref,
+                  award_no: c.award_no,
+                  awardee: c.awardee,
+                  published: c.published,
+                  entity: loc.entity,
+                  region: loc.region,
+                  address_id: loc.id
+                });
+              });
+            }
+          }
+        }
+
+        if (!matchedContracts.length) continue;
+
+        const compUnits = matchedLines.filter(l => l.comparable).map(l => l.unit_budget);
+        const lotBudgets = matchedLines.filter(l => !l.comparable).map(l => l.item_budget);
+
+        results.push({
+          ...loc,
+          matchedContracts,
+          matchedLines,
+          contractCount: matchedContracts.length,
+          totalBudget: matchedContracts.reduce((s, c) => s + c.abc, 0),
+          minUnit: compUnits.length ? Math.min(...compUnits) : null,
+          maxUnit: compUnits.length ? Math.max(...compUnits) : null,
+          medianUnit: median(compUnits),
+          totalQty: matchedLines.filter(l => l.comparable).reduce((s, l) => s + l.qty, 0),
+          lotMin: lotBudgets.length ? Math.min(...lotBudgets) : null,
+          lotMax: lotBudgets.length ? Math.max(...lotBudgets) : null,
+        });
+      }
+
+      return { isItemMode, results };
+    }
+
+    // =========================================================================
+    // 5. Render Map Markers, Popups, Benchmark Summary & Location Cards
+    // =========================================================================
+    function createMarkerIcon(tone = "default", active = false) {
+      const cls = active ? "is-active" : `tone-${tone}`;
+      return L.divIcon({
+        className: "map-node-wrap",
+        iconSize: [16, 16],
+        iconAnchor: [8, 8],
+        popupAnchor: [0, -10],
+        html: `<span class="map-node ${cls}"></span>`
+      });
+    }
+
+    function buildPopupHTML(loc, isItemMode) {
+      const isSelected = state.selectedCompare.some(s => s.id === loc.id);
+      const metricsHtml = isItemMode
+        ? `<div class="grid grid-cols-2 gap-2 bg-slate-50 dark:bg-slate-800/80 rounded-xl p-2.5 text-xs">
+             <div>
+               <span class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold block">Matched Lines</span>
+               <strong class="text-slate-900 dark:text-white font-bold">${loc.matchedLines.length} (${loc.totalQty} units)</strong>
+             </div>
+             <div>
+               <span class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold block">Est. Unit Range</span>
+               <strong class="text-blue-600 dark:text-blue-400 font-bold">${loc.minUnit != null ? (loc.minUnit === loc.maxUnit ? pesoShort(loc.minUnit) : `${pesoShort(loc.minUnit)}–${pesoShort(loc.maxUnit)}`) : pesoShort(loc.lotMin)}</strong>
+             </div>
+           </div>`
+        : `<div class="grid grid-cols-2 gap-2 bg-slate-50 dark:bg-slate-800/80 rounded-xl p-2.5 text-xs">
+             <div>
+               <span class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold block">Contracts</span>
+               <strong class="text-slate-900 dark:text-white font-bold">${loc.contractCount}</strong>
+             </div>
+             <div>
+               <span class="text-[10px] uppercase tracking-wider text-slate-400 font-semibold block">Total ABC</span>
+               <strong class="text-blue-600 dark:text-blue-400 font-bold">${pesoShort(loc.totalBudget)}</strong>
+             </div>
+           </div>`;
+
+      const linesListHtml = isItemMode
+        ? loc.matchedLines.slice(0, 3).map(l => `
+            <div class="py-2 border-b border-slate-100 dark:border-slate-800 last:border-none">
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <div class="flex items-center gap-1.5">
+                  <span class="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300">Bid ${esc(l.bid_ref)}</span>
+                  <a href="https://philgeps.gov.ph/Indexes/viewAwardNotice/${esc(l.award_no)}" target="_blank" rel="noopener"
+                     class="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 hover:underline">
+                    Award ${esc(l.award_no)} ↗
+                  </a>
+                </div>
+                <span class="text-xs font-bold text-slate-900 dark:text-white">${peso(l.comparable ? l.unit_budget : l.item_budget)}</span>
+              </div>
+              <p class="text-xs font-medium text-slate-800 dark:text-slate-200 line-clamp-2">${esc(l.item)}</p>
+              <div class="flex items-center justify-between mt-1 text-[10px]">
+                <span class="text-slate-500">${l.qty} ${esc(l.uom)} · Published ${esc(formatDate(l.published))}</span>
+                <span class="font-semibold px-1.5 py-0.5 rounded ${l.comparable ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300' : 'bg-amber-50 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'}">
+                  ${l.comparable ? 'Per-item est.' : 'Whole lot'}
+                </span>
+              </div>
+            </div>`).join("")
+        : loc.matchedContracts.slice(0, 2).map(c => `
+            <div class="py-2 border-b border-slate-100 dark:border-slate-800 last:border-none">
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <div class="flex items-center gap-1.5">
+                  <span class="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300">Bid ${esc(c.bid_ref)}</span>
+                  <a href="https://philgeps.gov.ph/Indexes/viewAwardNotice/${esc(c.award_no)}" target="_blank" rel="noopener"
+                     class="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 hover:underline">
+                    Award ${esc(c.award_no)} ↗
+                  </a>
+                </div>
+                <span class="text-xs font-bold text-slate-900 dark:text-white">${pesoShort(c.abc)}</span>
+              </div>
+              <p class="text-xs font-medium text-slate-800 dark:text-slate-200 line-clamp-2">${esc(c.title)}</p>
+              <p class="text-[10px] text-slate-500 mt-1">Supplier: ${esc(c.awardee)} · Published ${esc(formatDate(c.published))}</p>
+            </div>`).join("");
+
+      return `
+        <div class="p-4 space-y-3">
+          <div class="pr-6">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">${esc(loc.region)} · ${esc(loc.city)}</span>
+            <h3 class="text-sm font-bold text-slate-900 dark:text-white leading-snug mt-0.5">${esc(loc.entity)}</h3>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">${esc(loc.address)}</p>
+          </div>
+          ${metricsHtml}
+          <div>
+            <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">${isItemMode ? 'Matching Item Lines' : 'Recent Contracts'}</div>
+            <div>${linesListHtml}</div>
+          </div>
+          <div class="grid grid-cols-2 gap-2 pt-1">
+            <button type="button" onclick="openContractDrawer(${loc.id})"
+              class="py-2 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 transition">
+              View all contracts
+            </button>
+            <button type="button" onclick="toggleCompare(${loc.id})"
+              class="py-2 px-3 rounded-xl ${isSelected ? 'bg-emerald-600 text-white' : 'bg-blue-600 hover:bg-blue-700 text-white'} text-xs font-semibold transition">
+              ${isSelected ? '✓ In Compare' : '+ Compare'}
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderBenchmarkSummary(results) {
+      const sec = $("benchmarkSection");
+      const allLines = results.flatMap(r => r.matchedLines);
+      const perItemLines = allLines.filter(l => l.comparable && l.unit_budget > 0);
+      const wholeLotLines = allLines.filter(l => !l.comparable && l.item_budget > 0);
+
+      $("countPerItem").textContent = perItemLines.length;
+      $("countWholeLot").textContent = wholeLotLines.length;
+
+      if (state.summaryBasis === "per_item" && !perItemLines.length && wholeLotLines.length) {
+        state.summaryBasis = "whole_lot";
+      } else if (state.summaryBasis === "whole_lot" && !wholeLotLines.length && perItemLines.length) {
+        state.summaryBasis = "per_item";
+      }
+
+      document.querySelectorAll(".basis-tab").forEach(btn => {
+        const active = btn.dataset.basis === state.summaryBasis;
+        btn.className = active
+          ? "basis-tab px-2.5 py-1 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm transition"
+          : "basis-tab px-2.5 py-1 rounded-lg text-slate-600 dark:text-slate-400 transition";
+      });
+
+      const activeLines = state.summaryBasis === "per_item" ? perItemLines : wholeLotLines;
+      const priceKey = state.summaryBasis === "per_item" ? "unit_budget" : "item_budget";
+
+      if (!activeLines.length) {
+        sec.hidden = true;
+        return;
+      }
+
+      sec.hidden = false;
+      const sorted = [...activeLines].sort((a, b) => a[priceKey] - b[priceKey]);
+      const lo = sorted[0];
+      const hi = sorted[sorted.length - 1];
+      const medVal = median(sorted.map(x => x[priceKey]));
+
+      $("kpiStrip").innerHTML = `
+        <button type="button" onclick="focusLocation(${lo.address_id})" class="rounded-xl bg-emerald-50/90 dark:bg-emerald-500/15 border border-emerald-200/70 dark:border-emerald-500/30 p-2 text-left hover:scale-[1.02] transition">
+          <span class="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300 block">Lowest</span>
+          <strong class="text-xs font-extrabold text-emerald-900 dark:text-emerald-100">${pesoShort(lo[priceKey])}</strong>
+        </button>
+        <div class="rounded-xl bg-white dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80 p-2 text-left">
+          <span class="text-[10px] font-bold uppercase text-slate-400 block">Median</span>
+          <strong class="text-xs font-extrabold text-slate-900 dark:text-white">${pesoShort(medVal)}</strong>
+        </div>
+        <button type="button" onclick="focusLocation(${hi.address_id})" class="rounded-xl bg-rose-50/90 dark:bg-rose-500/15 border border-rose-200/70 dark:border-rose-500/30 p-2 text-left hover:scale-[1.02] transition">
+          <span class="text-[10px] font-bold uppercase text-rose-700 dark:text-rose-300 block">Highest</span>
+          <strong class="text-xs font-extrabold text-rose-900 dark:text-rose-100">${pesoShort(hi[priceKey])}</strong>
+        </button>
+      `;
+
+      const extremeCard = (entry, isLow) => `
+        <button type="button" onclick="focusLocation(${entry.address_id})"
+          class="w-full rounded-xl bg-white dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-700/80 p-2.5 text-left hover:border-blue-400 transition block">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${isLow ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300' : 'bg-rose-50 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'}">
+              ${isLow ? (state.summaryBasis === 'per_item' ? 'Lowest / Unit' : 'Smallest Lot') : (state.summaryBasis === 'per_item' ? 'Highest / Unit' : 'Largest Lot')}
+            </span>
+            <strong class="text-xs font-bold text-slate-900 dark:text-white">${peso(entry[priceKey])}</strong>
+          </div>
+          <p class="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate mt-1">${esc(entry.entity)}</p>
+          <p class="text-[11px] text-slate-500 truncate">${esc(entry.item)} · ${entry.qty} ${esc(entry.uom)} (${esc(entry.region)})</p>
+        </button>
+      `;
+
+      $("extremeCards").innerHTML = extremeCard(lo, true) + (hi !== lo ? extremeCard(hi, false) : "");
+
+      // Regional Breakdown
+      const byReg = {};
+      activeLines.forEach(l => {
+        byReg[l.region] = byReg[l.region] || [];
+        byReg[l.region].push(l[priceKey]);
+      });
+      const regEntries = Object.entries(byReg).map(([reg, vals]) => ({
+        reg,
+        count: vals.length,
+        med: median(vals)
+      })).sort((a, b) => a.med - b.med);
+
+      const maxMed = Math.max(...regEntries.map(r => r.med), 1);
+      $("regionalSummaryTitle").textContent = `Regional Median (${regEntries.length} region${regEntries.length === 1 ? '' : 's'})`;
+      $("regionalBars").innerHTML = regEntries.map(r => {
+        const pct = Math.max(12, Math.round((r.med / maxMed) * 100));
+        return `
+          <div class="space-y-1">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="font-semibold text-slate-700 dark:text-slate-200">${esc(r.reg)} <span class="text-slate-400 font-normal">(${r.count})</span></span>
+              <span class="font-mono font-semibold text-slate-900 dark:text-white">${pesoShort(r.med)}</span>
+            </div>
+            <div class="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+              <div class="h-full rounded-full bg-blue-600 dark:bg-blue-400" style="width: ${pct}%"></div>
+            </div>
+          </div>
+        `;
+      }).join("");
+
+      $("benchmarkFootnote").textContent = state.summaryBasis === "per_item"
+        ? "Unit estimates derived from independent line-item budgets."
+        : "Whole-lot contract totals; not divided by unit quantity.";
+    }
+
+    function renderApp(fitBounds = false) {
+      countActiveFilters();
+      const { isItemMode, results } = queryFilteredData();
+
+      // Update Mode & Legend Pill
+      if (isItemMode) {
+        $("modeDot").className = "w-2 h-2 rounded-full bg-emerald-500";
+        $("modeLabel").textContent = `View by: Item (“${state.search.trim()}”)`;
+        $("legendDotsPreview").innerHTML = `
+          <i class="w-2.5 h-2.5 rounded-full bg-emerald-600 ring-1 ring-white dark:ring-slate-900 inline-block"></i>
+          <i class="w-2.5 h-2.5 rounded-full bg-blue-600 ring-1 ring-white dark:ring-slate-900 inline-block"></i>
+          <i class="w-2.5 h-2.5 rounded-full bg-rose-600 ring-1 ring-white dark:ring-slate-900 inline-block"></i>
+        `;
+        $("legendItems").innerHTML = `
+          <span class="flex items-center gap-1.5"><i class="w-2.5 h-2.5 rounded-full bg-emerald-600 inline-block"></i> Lowest unit est.</span>
+          <span class="flex items-center gap-1.5"><i class="w-2.5 h-2.5 rounded-full bg-blue-600 inline-block"></i> Typical location</span>
+          <span class="flex items-center gap-1.5"><i class="w-2.5 h-2.5 rounded-full bg-rose-600 inline-block"></i> Highest unit est.</span>
+        `;
+      } else {
+        $("modeDot").className = "w-2 h-2 rounded-full bg-blue-600";
+        $("modeLabel").textContent = "View by: Agency location";
+        $("legendDotsPreview").innerHTML = `
+          <i class="w-2.5 h-2.5 rounded-full bg-blue-600 ring-1 ring-white dark:ring-slate-900 inline-block"></i>
+          <i class="w-2.5 h-2.5 rounded-full bg-amber-500 ring-1 ring-white dark:ring-slate-900 inline-block"></i>
+        `;
+        $("legendItems").innerHTML = `
+          <span class="flex items-center gap-1.5"><i class="w-2.5 h-2.5 rounded-full bg-blue-600 inline-block"></i> Procuring Entity Pin</span>
+          <span class="flex items-center gap-1.5"><i class="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block"></i> Selected Location</span>
+        `;
+      }
+
+      // Compute Global Extremes for Map Pin Colors
+      const validMins = results.map(r => r.minUnit).filter(v => v != null);
+      const validMaxs = results.map(r => r.maxUnit).filter(v => v != null);
+      const globalMin = validMins.length ? Math.min(...validMins) : null;
+      const globalMax = validMaxs.length ? Math.max(...validMaxs) : null;
+
+      // Render Map Markers
+      markersLayer.clearLayers();
+      Object.keys(markerIndex).forEach(k => delete markerIndex[k]);
+
+      const bounds = [];
+      results.forEach(loc => {
+        let tone = "default";
+        if (isItemMode && globalMin != null && globalMax != null && globalMin !== globalMax) {
+          if (loc.minUnit === globalMin) tone = "low";
+          else if (loc.maxUnit === globalMax) tone = "high";
+        }
+        const isActive = state.activeLocationId === loc.id;
+        const marker = L.marker([loc.lat, loc.lon], {
+          icon: createMarkerIcon(tone, isActive),
+          zIndexOffset: isActive ? 1000 : (tone !== "default" ? 500 : 0)
+        });
+        marker._tone = tone;
+        marker.bindPopup(() => buildPopupHTML(loc, isItemMode), { maxWidth: 340 });
+        marker.on("popupopen", () => {
+          state.activeLocationId = loc.id;
+          marker.setIcon(createMarkerIcon(tone, true));
+        });
+        marker.on("popupclose", () => {
+          if (state.activeLocationId === loc.id) state.activeLocationId = null;
+          marker.setIcon(createMarkerIcon(tone, false));
+        });
+        marker.addTo(markersLayer);
+        markerIndex[loc.id] = marker;
+        bounds.push([loc.lat, loc.lon]);
+      });
+
+      if (fitBounds && bounds.length) {
+        map.fitBounds(bounds, { padding: [70, 70], maxZoom: 13 });
+      }
+
+      // Render Right Rail Header & Benchmark Summary
+      if (isItemMode) {
+        $("railKicker").textContent = "Item Search Matches";
+        $("railHeadline").textContent = `${results.length} location${results.length === 1 ? "" : "s"} for “${state.search.trim()}”`;
+        renderBenchmarkSummary(results);
+      } else {
+        $("railKicker").textContent = "Agency Locations";
+        $("railHeadline").textContent = `${results.length} location${results.length === 1 ? "" : "s"} found`;
+        $("benchmarkSection").hidden = true;
+      }
+
+      // Sort & Render Ranked Cards
+      const sortedResults = [...results].sort((a, b) => {
+        if (isItemMode) {
+          const ka = a.medianUnit ?? Infinity;
+          const kb = b.medianUnit ?? Infinity;
+          return ka === kb ? (a.lotMin ?? Infinity) - (b.lotMin ?? Infinity) : ka - kb;
+        }
+        return b.totalBudget - a.totalBudget;
+      });
+
+      if (!sortedResults.length) {
+        $("locationList").innerHTML = `
+          <div class="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center space-y-2">
+            <p class="text-sm font-bold text-slate-800 dark:text-slate-100">No matching procurement records</p>
+            <p class="text-xs text-slate-500">Try clearing your filters or searching for “laptop”, “printer”, or “monitor”.</p>
+          </div>
+        `;
+      } else {
+        $("locationList").innerHTML = sortedResults.map((loc, idx) => {
+          const inCompare = state.selectedCompare.some(s => s.id === loc.id);
+          const priceBadge = isItemMode
+            ? (loc.minUnit != null
+                ? `<span class="text-xs font-bold text-emerald-700 dark:text-emerald-300">${loc.minUnit === loc.maxUnit ? peso(loc.minUnit) : `${pesoShort(loc.minUnit)} – ${pesoShort(loc.maxUnit)}`} <span class="font-normal text-[10px] text-slate-500">/ item est.</span></span>`
+                : `<span class="text-xs font-bold text-amber-700 dark:text-amber-300">${peso(loc.lotMin)} <span class="font-normal text-[10px] text-slate-500">whole lot</span></span>`)
+            : `<span class="text-xs font-bold text-blue-600 dark:text-blue-400">${loc.contractCount} contract${loc.contractCount === 1 ? "" : "s"} · ${peso(loc.totalBudget)}</span>`;
+
+          return `
+            <article draggable="true" data-loc-id="${loc.id}"
+              class="loc-card group rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700/80 p-3.5 hover:border-blue-400 dark:hover:border-blue-500 shadow-xs transition cursor-pointer">
+              <div class="flex items-start gap-2.5" onclick="focusLocation(${loc.id})">
+                <span class="w-6 h-6 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0 mt-0.5">
+                  ${idx + 1}
+                </span>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">${esc(loc.region)} · ${esc(loc.city)}</span>
+                  </div>
+                  <h3 class="text-xs font-bold text-slate-900 dark:text-white leading-snug group-hover:text-blue-600 dark:group-hover:text-blue-400 transition mt-0.5">
+                    ${esc(loc.entity)}
+                  </h3>
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">${esc(loc.address)}</p>
+                  <div class="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                    ${priceBadge}
+                    <button type="button" onclick="event.stopPropagation(); toggleCompare(${loc.id})"
+                      class="px-2.5 py-1 rounded-lg text-[11px] font-semibold transition shrink-0 ${inCompare ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-blue-600 hover:text-white'}">
+                      ${inCompare ? '✓ Added' : '+ Compare'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </article>
+          `;
+        }).join("");
+      }
+
+      bindDragCards();
+      renderCompareDock();
+    }
+
+    // =========================================================================
+    // 6. Focus Location, Contract Slide-Over Drawer & Comparison Dock
+    // =========================================================================
+    window.focusLocation = function(id) {
+      const marker = markerIndex[id];
+      if (!marker) return;
+      const ll = marker.getLatLng();
+      map.flyTo([ll.lat + 0.008, ll.lng], Math.max(map.getZoom(), 13), { duration: 0.55 });
+      setTimeout(() => marker.openPopup(), 250);
+    };
+
+    window.openContractDrawer = function(id) {
+      const loc = LOCATIONS.find(l => l.id === id);
+      if (!loc) return;
+      $("drawerTitle").textContent = loc.entity;
+      $("drawerAddress").textContent = loc.address;
+      $("drawerSummaryCount").textContent = `${loc.contracts.length} contract${loc.contracts.length === 1 ? "" : "s"} recorded`;
+
+      $("drawerBody").innerHTML = loc.contracts.map(c => `
+        <article class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-4 space-y-3">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div class="flex items-center gap-1.5">
+              <span class="text-xs font-mono font-semibold px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 dark:bg-blue-500/20 dark:text-blue-300">Bid ${esc(c.bid_ref)}</span>
+              <a href="https://philgeps.gov.ph/Indexes/viewAwardNotice/${esc(c.award_no)}" target="_blank" rel="noopener"
+                 class="text-xs font-mono font-semibold px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300 hover:underline">
+                Award ${esc(c.award_no)} ↗
+              </a>
+            </div>
+            <div class="text-right">
+              <span class="text-sm font-extrabold text-slate-900 dark:text-white">${peso(c.abc)}</span>
+              <span class="block text-[10px] text-slate-400">Contract ABC</span>
+            </div>
+          </div>
+
+          <div>
+            <h3 class="text-sm font-bold text-slate-900 dark:text-white leading-snug">${esc(c.title)}</h3>
+            <p class="text-xs text-slate-600 dark:text-slate-300 mt-1">
+              <strong>Supplier:</strong> ${esc(c.awardee)} · <span class="text-slate-500">Published ${esc(formatDate(c.published))}</span>
+            </p>
+          </div>
+
+          <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+            <table class="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr class="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-[11px] font-semibold text-slate-500">
+                  <th class="py-2 px-3">Item Details</th>
+                  <th class="py-2 px-3 text-right whitespace-nowrap">Qty</th>
+                  <th class="py-2 px-3 text-right whitespace-nowrap">Indicative Budget</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                ${c.items.map(it => {
+                  const unitPrice = it.comparable ? it.item_budget / it.qty : it.item_budget;
+                  return `
+                    <tr>
+                      <td class="py-2.5 px-3">
+                        <div class="font-semibold text-slate-900 dark:text-white">${esc(it.item)}</div>
+                        <div class="text-[11px] text-slate-400">${esc(it.item_name)}</div>
+                      </td>
+                      <td class="py-2.5 px-3 text-right font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">${it.qty} ${esc(it.uom)}</td>
+                      <td class="py-2.5 px-3 text-right whitespace-nowrap">
+                        <div class="font-bold text-slate-900 dark:text-white">${peso(unitPrice)}</div>
+                        <span class="inline-block mt-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded ${it.comparable ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300' : 'bg-amber-50 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'}">
+                          ${it.comparable ? 'Per-item est.' : 'Whole lot'}
+                        </span>
+                      </td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        </article>
+      `).join("");
+
+      $("drawerBackdrop").hidden = false;
+      $("contractDrawer").hidden = false;
+    };
+
+    function closeContractDrawer() {
+      $("drawerBackdrop").hidden = true;
+      $("contractDrawer").hidden = true;
+    }
+
+    window.toggleCompare = function(id) {
+      const loc = LOCATIONS.find(l => l.id === id);
+      if (!loc) return;
+      const idx = state.selectedCompare.findIndex(s => s.id === id);
+      if (idx >= 0) {
+        state.selectedCompare.splice(idx, 1);
+      } else {
+        if (state.selectedCompare.length >= 2) state.selectedCompare.shift();
+        state.selectedCompare.push({ id: loc.id, entity: loc.entity });
+        state.dockExpanded = true;
+      }
+      renderApp(false);
+    };
+
+    function renderCompareDock() {
+      const dock = $("compareDock");
+      dock.hidden = false;
+
+      $("dockCount").textContent = `${state.selectedCompare.length}/2 selected`;
+      $("clearCompareBtn").hidden = state.selectedCompare.length === 0;
+      $("dockBody").hidden = !state.dockExpanded;
+      $("dockChevron").style.transform = state.dockExpanded ? "rotate(180deg)" : "rotate(0deg)";
+      $("launchCompareBtn").disabled = state.selectedCompare.length < 2;
+
+      [0, 1].forEach(i => {
+        const slotEl = $(i === 0 ? "slotA" : "slotB");
+        const entry = state.selectedCompare[i];
+        if (entry) {
+          slotEl.className = "tray-slot rounded-xl border border-blue-400/70 bg-blue-50/60 dark:bg-blue-500/10 p-2.5 text-left transition cursor-pointer";
+          slotEl.innerHTML = `
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-[10px] font-bold uppercase text-blue-600 dark:text-blue-400">Slot ${i === 0 ? 'A' : 'B'}</span>
+              <span class="text-xs font-bold text-slate-400 hover:text-rose-500">×</span>
+            </div>
+            <p class="text-xs font-bold text-slate-900 dark:text-white truncate mt-0.5">${esc(entry.entity)}</p>
+          `;
+          slotEl.onclick = () => {
+            state.selectedCompare.splice(i, 1);
+            renderApp(false);
+          };
+        } else {
+          slotEl.className = "tray-slot rounded-xl border border-dashed border-slate-300 dark:border-slate-600 p-2.5 text-left transition";
+          slotEl.innerHTML = `
+            <span class="text-[10px] font-bold uppercase text-slate-400 block">Slot ${i === 0 ? 'A' : 'B'}</span>
+            <span class="text-[11px] text-slate-500">Click + Compare or drag card</span>
+          `;
+          slotEl.onclick = null;
+        }
+      });
+    }
+
+    function bindDragCards() {
+      document.querySelectorAll(".loc-card").forEach(card => {
+        card.addEventListener("dragstart", e => {
+          card.classList.add("dragging");
+          e.dataTransfer.setData("text/plain", card.dataset.locId);
+          state.dockExpanded = true;
+          renderCompareDock();
+        });
+        card.addEventListener("dragend", () => card.classList.remove("dragging"));
+      });
+
+      ["slotA", "slotB"].forEach(slotId => {
+        const slot = $(slotId);
+        slot.addEventListener("dragover", e => {
+          e.preventDefault();
+          slot.classList.add("drop-target");
+        });
+        slot.addEventListener("dragleave", () => slot.classList.remove("drop-target"));
+        slot.addEventListener("drop", e => {
+          e.preventDefault();
+          slot.classList.remove("drop-target");
+          const locId = Number(e.dataTransfer.getData("text/plain"));
+          const loc = LOCATIONS.find(l => l.id === locId);
+          if (!loc || state.selectedCompare.some(s => s.id === locId)) return;
+          const idx = Number(slot.dataset.slot);
+          state.selectedCompare[idx] = { id: loc.id, entity: loc.entity };
+          state.selectedCompare = state.selectedCompare.filter(Boolean).slice(0, 2);
+          renderApp(false);
+        });
+      });
+    }
+
+    function openComparisonModal() {
+      if (state.selectedCompare.length < 2) return;
+      const { results } = queryFilteredData();
+      const getLocData = id => results.find(r => r.id === id) || LOCATIONS.find(l => l.id === id);
+      const A = getLocData(state.selectedCompare[0].id);
+      const B = getLocData(state.selectedCompare[1].id);
+      if (!A || !B) return;
+
+      const medA = A.medianUnit ?? A.totalBudget;
+      const medB = B.medianUnit ?? B.totalBudget;
+
+      const renderCol = (label, X, myVal, otherVal) => {
+        const cheaper = myVal != null && otherVal != null && myVal < otherVal;
+        const lines = X.matchedLines || X.contracts.flatMap(c => c.items.map(it => ({ ...it, bid_ref: c.bid_ref, award_no: c.award_no, published: c.published, unit_budget: it.comparable ? it.item_budget / it.qty : null })));
+        return `
+          <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-4 space-y-4">
+            <div class="flex items-start gap-2.5">
+              <span class="w-7 h-7 rounded-xl bg-blue-600 text-white font-bold text-xs flex items-center justify-center shrink-0">${label}</span>
+              <div>
+                <h3 class="text-sm font-bold text-slate-900 dark:text-white leading-snug">${esc(X.entity)}</h3>
+                <p class="text-[11px] text-slate-500 mt-0.5">${esc(X.address)}</p>
+              </div>
+            </div>
+
+            <div class="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 p-3 flex items-center justify-between">
+              <span class="text-xs text-slate-500">${X.medianUnit != null ? 'Median Unit Est.' : 'Total Contract ABC'}</span>
+              <span class="text-sm font-extrabold ${cheaper ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-900 dark:text-white'}">
+                ${peso(myVal)} ${cheaper ? '<span class="text-[10px] font-bold uppercase ml-1 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/20">Lower</span>' : ''}
+              </span>
+            </div>
+
+            <div class="space-y-2">
+              <h4 class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Item Lines</h4>
+              ${lines.map(l => `
+                <div class="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 p-2.5 text-xs">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-mono text-[10px] text-blue-600 dark:text-blue-400">Bid ${esc(l.bid_ref)} · Award ${esc(l.award_no)}</span>
+                    <strong class="text-slate-900 dark:text-white">${peso(l.comparable ? l.unit_budget : l.item_budget)}</strong>
+                  </div>
+                  <p class="font-medium text-slate-800 dark:text-slate-200 mt-1">${esc(l.item)}</p>
+                  <div class="flex items-center justify-between mt-1 text-[10px] text-slate-500">
+                    <span>${l.qty} ${esc(l.uom)} · Published ${esc(formatDate(l.published))}</span>
+                    <span class="font-semibold ${l.comparable ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}">${l.comparable ? 'Per-item est.' : 'Whole lot'}</span>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        `;
+      };
+
+      $("compareModalTitle").textContent = state.search.trim()
+        ? `Comparing “${state.search.trim()}” Across 2 Locations`
+        : "Side-by-Side Agency Comparison";
+      $("compareModalBody").innerHTML = `
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          ${renderCol("A", A, medA, medB)}
+          ${renderCol("B", B, medB, medA)}
+        </div>
+      `;
+      $("compareModal").hidden = false;
+    }
+
+    // =========================================================================
+    // 7. Event Listeners & Initialization
+    // =========================================================================
+    const MILLION_DETENTS = [0, 500000, 1000000, 2000000, 3000000, 4000000, 5000000, 6000000, 7000000, 8000000, 9000000, 10000000];
+
+    function snapToMillionDetent(val) {
+      for (const d of MILLION_DETENTS) {
+        if (Math.abs(val - d) <= 180000) return d;
+      }
+      return val;
+    }
+
+    function syncSliderUI(snap = true) {
+      let min = Number($("minSlider").value);
+      let max = Number($("maxSlider").value);
+      if (snap) {
+        min = snapToMillionDetent(min);
+        max = snapToMillionDetent(max);
+      }
+      if (min > max) {
+        [min, max] = [max, min];
+      }
+      $("minSlider").value = min;
+      $("maxSlider").value = max;
+      state.minBudget = min;
+      state.maxBudget = max;
+      $("minInput").value = min;
+      $("maxInput").value = max;
+
+      const pctMin = (min / 10000000) * 100;
+      const pctMax = (max / 10000000) * 100;
+      $("rangeFill").style.left = `${pctMin}%`;
+      $("rangeFill").style.right = `${100 - pctMax}%`;
+
+      $("budgetReadout").textContent = `₱${min.toLocaleString("en-PH")} – ${max >= 10000000 ? "₱10,000,000+" : "₱" + max.toLocaleString("en-PH")}`;
+    }
+
+    $("omniSearch").addEventListener("input", e => {
+      state.search = e.target.value;
+      $("clearSearchBtn").hidden = !state.search;
+      renderApp(true);
+    });
+
+    $("clearSearchBtn").addEventListener("click", () => {
+      state.search = "";
+      $("omniSearch").value = "";
+      $("clearSearchBtn").hidden = true;
+      renderApp(true);
+    });
+
+    document.querySelectorAll(".quick-chip").forEach(chip => {
+      chip.addEventListener("click", () => {
+        const val = chip.dataset.chip;
+        state.search = val;
+        $("omniSearch").value = val;
+        $("clearSearchBtn").hidden = !val;
+        renderApp(true);
+      });
+    });
+
+    $("filterToggleBtn").addEventListener("click", () => {
+      const pop = $("filterPopover");
+      pop.hidden = !pop.hidden;
+      $("filterToggleBtn").setAttribute("aria-expanded", String(!pop.hidden));
+    });
+
+    $("closeFilterBtn").addEventListener("click", () => {
+      $("filterPopover").hidden = true;
+      $("filterToggleBtn").setAttribute("aria-expanded", "false");
+    });
+
+    $("resetFiltersBtn").addEventListener("click", () => {
+      state.region = "";
+      state.province = "";
+      state.city = "";
+      state.category = "";
+      $("minSlider").value = 0;
+      $("maxSlider").value = 10000000;
+      syncSliderUI(false);
+      populateFilterControls();
+      renderApp(true);
+    });
+
+    ["fRegion", "fProvince", "fCity"].forEach(id => {
+      $(id).addEventListener("change", () => {
+        state.region = $("fRegion").value;
+        state.province = $("fProvince").value;
+        state.city = $("fCity").value;
+        populateFilterControls();
+        renderApp(true);
+      });
+    });
+
+    $("minSlider").addEventListener("input", () => { syncSliderUI(true); renderApp(false); });
+    $("maxSlider").addEventListener("input", () => { syncSliderUI(true); renderApp(false); });
+    $("minInput").addEventListener("change", e => {
+      $("minSlider").value = Math.min(10000000, Math.max(0, Number(e.target.value) || 0));
+      syncSliderUI(false);
+      renderApp(false);
+    });
+    $("maxInput").addEventListener("change", e => {
+      $("maxSlider").value = Math.min(10000000, Math.max(0, Number(e.target.value) || 10000000));
+      syncSliderUI(false);
+      renderApp(false);
+    });
+
+    document.querySelectorAll(".budget-tick").forEach(tick => {
+      tick.addEventListener("click", () => {
+        const targetVal = Number(tick.dataset.tick);
+        const distMin = Math.abs(targetVal - state.minBudget);
+        const distMax = Math.abs(targetVal - state.maxBudget);
+        if (targetVal === 0 || (distMin <= distMax && targetVal < state.maxBudget)) {
+          $("minSlider").value = targetVal;
+        } else {
+          $("maxSlider").value = targetVal;
+        }
+        syncSliderUI(false);
+        renderApp(false);
+      });
+    });
+
+    $("legendCard").addEventListener("click", () => {
+      $("legendCard").classList.toggle("is-open");
+    });
+
+    document.querySelectorAll(".basis-tab").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.summaryBasis = btn.dataset.basis;
+        renderApp(false);
+      });
+    });
+
+    $("railToggleBtn").addEventListener("click", () => {
+      state.railCollapsed = !state.railCollapsed;
+      const rail = $("rightRail");
+      rail.style.transform = state.railCollapsed ? "translateX(calc(100% + 14px))" : "translateX(0)";
+      $("railChevron").style.transform = state.railCollapsed ? "rotate(180deg)" : "rotate(0deg)";
+    });
+
+    $("dockHeader").addEventListener("click", e => {
+      if (e.target.closest("#clearCompareBtn")) return;
+      state.dockExpanded = !state.dockExpanded;
+      renderCompareDock();
+    });
+
+    $("clearCompareBtn").addEventListener("click", () => {
+      state.selectedCompare = [];
+      renderApp(false);
+    });
+
+    $("launchCompareBtn").addEventListener("click", openComparisonModal);
+    $("closeCompareModalBtn").addEventListener("click", () => { $("compareModal").hidden = true; });
+    $("closeDrawerBtn").addEventListener("click", closeContractDrawer);
+    $("drawerBackdrop").addEventListener("click", closeContractDrawer);
+
+    const toggleTheme = () => {
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      applyTheme(next);
+    };
+    $("themeToggleBtn").addEventListener("click", toggleTheme);
+    $("mobileThemeBtn").addEventListener("click", toggleTheme);
+
+    $("brandResetBtn").addEventListener("click", () => {
+      state.search = "";
+      $("omniSearch").value = "";
+      $("clearSearchBtn").hidden = true;
+      $("resetFiltersBtn").click();
+      map.closePopup();
+      map.flyTo(DEFAULT_VIEW.center, DEFAULT_VIEW.zoom, { duration: 0.55 });
+    });
+
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape") {
+        $("filterPopover").hidden = true;
+        $("compareModal").hidden = true;
+        closeContractDrawer();
+      }
+    });
+
+    // Boot
+    try {
+      const savedTheme = localStorage.getItem("wbw-theme");
+      if (savedTheme === "dark" || savedTheme === "light") applyTheme(savedTheme);
+    } catch {}
+
+    populateFilterControls();
+    syncSliderUI(false);
+    renderApp(false);
+  </script>
+</body>
+</html>

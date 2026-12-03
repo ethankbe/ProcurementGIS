@@ -2,11 +2,17 @@ import os
 import re
 import statistics
 import difflib
+import sys
 import time
 import pymysql
 from pymysql.cursors import DictCursor
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
+
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+from unspsc import categories_for_code, categories_for_segment, classify_unspsc
 
 app = FastAPI(title="PhilGEPS procuring entity map")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -55,10 +61,37 @@ def filter_params(region: str | None = None, province: str | None = None, city: 
     return {k: v for k, v in f.items() if v}
 
 
+def _available_categories():
+    rows = query("SELECT DISTINCT category FROM contracts WHERE category IS NOT NULL AND category <> ''")
+    return [r["category"] for r in rows]
+
+
 def filter_sql(f):
     """Exact-match filters chosen from the masterlists -> (conditions, args)."""
-    conds = ["%s = %%s" % FILTER_COLS[k] for k in FILTER_COLS if f.get(k)]
-    return conds, [f[k] for k in FILTER_COLS if f.get(k)]
+    conds, args = [], []
+    for k in FILTER_COLS:
+        val = f.get(k)
+        if not val:
+            continue
+        if k == "category":
+            if val.startswith("seg:"):
+                seg_code = val[4:].strip()
+                cats = categories_for_segment(seg_code, _available_categories())
+                if cats:
+                    conds.append("c.category IN (" + ",".join(["%s"] * len(cats)) + ")")
+                    args.extend(cats)
+                else:
+                    conds.append("1 = 0")
+                continue
+            if re.fullmatch(r"\d{8}", val.strip()):
+                cats = categories_for_code(val.strip(), _available_categories())
+                if cats:
+                    conds.append("c.category IN (" + ",".join(["%s"] * len(cats)) + ")")
+                    args.extend(cats)
+                    continue
+        conds.append("%s = %%s" % FILTER_COLS[k])
+        args.append(val)
+    return conds, args
 
 
 def contract_budget_expr(line_bids=None):
@@ -93,6 +126,19 @@ def filters():
             "SELECT %s AS name, COUNT(*) AS n FROM contracts WHERE %s IS NOT NULL AND %s <> '' "
             "GROUP BY %s ORDER BY n DESC" % (col, col, col, col))]
 
+    raw_cats = tally("category")
+    cats = []
+    for c in raw_cats:
+        u = classify_unspsc(c["name"])
+        cats.append({
+            "name": c["name"],
+            "n": c["n"],
+            "unspsc_code": u["unspsc_code"],
+            "unspsc_family": u["unspsc_family"],
+            "unspsc_segment_code": u["unspsc_segment_code"],
+            "unspsc_segment": u["unspsc_segment"],
+        })
+
     # --- Fetch the latest published date ---
     date_res = query("SELECT DATE_FORMAT(MAX(published), '%%M %%e, %%Y') AS max_date FROM contracts WHERE published IS NOT NULL")
     latest_date = date_res[0]["max_date"] if date_res and date_res[0]["max_date"] else "Unknown Date"
@@ -102,7 +148,7 @@ def filters():
         "provinces": [{"name": k[0], "region": k[1], "n": n} for k, n in sorted(provinces.items(), key=lambda i: str(i[0]))],
         "cities": [{"name": k[0], "province": k[1], "region": k[2], "n": n} for k, n in sorted(cities.items(), key=lambda i: str(i[0]))],
         "agencies": sorted(agencies.values(), key=lambda a: a["name"]),
-        "categories": tally("category"), "statuses": tally("status"),
+        "categories": cats, "statuses": tally("status"),
         "last_updated": latest_date
     }
 
@@ -116,6 +162,7 @@ def pins(q: str | None = None, min_budget: float = 0, max_budget: float | None =
     sql = f"""
       SELECT a.id, a.clean_address AS address, a.lat, a.lon,
              a.geo_precision AS `precision`,
+             MAX(e.region) AS region,
              COUNT(c.id) AS contracts,
              COALESCE(SUM({budget_expr}), 0) AS total_budget,
              GROUP_CONCAT(DISTINCT e.name ORDER BY e.name SEPARATOR '; ') AS entities
@@ -146,7 +193,8 @@ def pins(q: str | None = None, min_budget: float = 0, max_budget: float | None =
         {"type": "Feature",
          "geometry": {"type": "Point", "coordinates": [r["lon"], r["lat"]]},
          "properties": {"id": r["id"], "address": r["address"],
-                        "precision": r["precision"], "contracts": r["contracts"],
+                        "precision": r["precision"], "region": r["region"],
+                        "contracts": r["contracts"],
                         "total_budget": float(r["total_budget"]),
                         "entities": r["entities"]}}
         for r in rows]}
@@ -1053,7 +1101,7 @@ def price_summaries(rows):
 
 @app.get("/api/items/pins")
 def item_pins(q: str = Query(..., min_length=2, max_length=200),
-              min_budget: float = 0, max_budget: float = 10000000,
+              min_budget: float = 0, max_budget: float | None = None,
               f: dict = Depends(filter_params)):
     """Locations that bought items matching q, with per-location price stats."""
     rows, truncated = fetch_rows(q, None, f, min_budget, max_budget)
@@ -1064,6 +1112,7 @@ def item_pins(q: str = Query(..., min_length=2, max_length=200),
     for aid, rs in by_addr.items():
         first = rs[0]
         props = {"id": aid, "address": first["address"], "precision": first["precision"],
+                 "region": first["region"],
                  "entities": "; ".join(sorted({x["entity"] for x in rs})),
                  **summarize(rs)}
         features.append({"type": "Feature",
@@ -1075,7 +1124,7 @@ def item_pins(q: str = Query(..., min_length=2, max_length=200),
 
 @app.get("/api/items/compare")
 def item_compare(q: str = Query(..., min_length=2, max_length=200), a: int = 0, b: int = 0,
-                 min_budget: float = 0, max_budget: float = 10000000,
+                 min_budget: float = 0, max_budget: float | None = None,
                  f: dict = Depends(filter_params)):
     """Side-by-side price stats and item lines for two locations."""
     rows, truncated = fetch_rows(q, [a, b], f, min_budget, max_budget)

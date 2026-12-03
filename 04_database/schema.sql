@@ -50,3 +50,11 @@ CREATE TABLE IF NOT EXISTS items (
   KEY idx_item_bid_award (bid_ref, award_no),
   KEY idx_item_name (item_name(100))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+SELECT c.bid_ref, c.award_no, c.title, c.abc, c.budget,
+       e.name AS entity,
+       i.id AS item_id, i.item_name, i.item_desc, i.quantity, i.uom, i.item_budget
+FROM items i
+JOIN contracts c ON c.bid_ref = i.bid_ref AND c.award_no <=> i.award_no
+LEFT JOIN entities e ON e.id = c.entity_id
+WHERE c.bid_ref = '49975';

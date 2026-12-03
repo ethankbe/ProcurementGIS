@@ -1,1779 +1,3164 @@
 /**
-- Procurement Price Monitoring System
-- Handles Map UI, PhilGEPS API fetching, and filtering logic.
+ * Who Buys What? — PhilGEPS ICT Procurement Map
+ * Integrates the floating command UI with FastAPI endpoints:
+ *   /api/filters, /api/pins, /api/pins/{id}/contracts,
+ *   /api/items/pins, /api/items/compare, /api/items/suggest
  */
 
-// --- Utility Functions ---
+// =========================================================================
+// 1. Helpers & Formatting
+// =========================================================================
 const $ = id => document.getElementById(id);
+const setText = (id, text) => { const el = $(id); if (el) el.textContent = text; };
+const setHTML = (id, html) => { const el = $(id); if (el) el.innerHTML = html; };
+const setHidden = (id, hidden) => { const el = $(id); if (el) el.hidden = hidden; };
+const setVal = (id, val) => { const el = $(id); if (el) el.value = val; };
+const onId = (id, evt, fn) => $(id)?.addEventListener(evt, fn);
 
-const esc = s => String(s ?? "").replace(/[&<>"']/g,
-    c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])
-);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({
+  "&": "&amp;",
+  "<": "&lt;",
+  ">": "&gt;",
+  '"': "&quot;",
+  "'": "&#39;"
+}[c]));
 
 const peso = n => {
-    if (n == null) return "n/a";
-    const d = Math.abs(n) < 100 ? 2 : 0;
-    return "PHP " + Number(n).toLocaleString("en-PH", {minimumFractionDigits: d, maximumFractionDigits: d});
+  if (n == null || Number.isNaN(Number(n))) return "n/a";
+  const val = Number(n);
+  const d = Math.abs(val) < 100 ? 2 : 0;
+  return "PHP " + val.toLocaleString("en-PH", {
+    minimumFractionDigits: d,
+    maximumFractionDigits: d
+  });
 };
 
-const num = n => n == null ? "n/a" : Number(n).toLocaleString("en-PH", {maximumFractionDigits: 2});
+const pesoShort = n => {
+  if (n == null || Number.isNaN(Number(n))) return "n/a";
+  const val = Number(n);
+  const abs = Math.abs(val);
+  if (abs >= 1e9) return "PHP " + (val / 1e9).toFixed(2).replace(/\.?0+$/, "") + "B";
+  if (abs >= 1e6) return "PHP " + (val / 1e6).toFixed(2).replace(/\.?0+$/, "") + "M";
+  if (abs >= 1e3) return "PHP " + (val / 1e3).toFixed(1).replace(/\.0$/, "") + "k";
+  return peso(val);
+};
+
+const num = n => (n == null || Number.isNaN(Number(n)))
+  ? "n/a"
+  : Number(n).toLocaleString("en-PH", { maximumFractionDigits: 2 });
 
 const formatDate = dateStr => {
-    if (!dateStr) return "";
-    const d = new Date(dateStr);
-    return isNaN(d) ? dateStr : d.toLocaleDateString("en-US", {month: "short", day: "numeric", year: "numeric"});
+  if (!dateStr) return "";
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr).trim());
+  const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(dateStr);
+  return Number.isNaN(d.getTime())
+    ? String(dateStr)
+    : d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 };
 
-// Blank award notices are loaded with an internal key like 50720:NO-AWARD-NO-1.
-// Those rows are still awarded; they simply have no notice number to link to.
+const smartCase = str => {
+  const s = String(str ?? "").trim();
+  if (!s) return "";
+  if (/[a-z]/.test(s)) return s.charAt(0).toUpperCase() + s.slice(1);
+
+  const keepUpper = /^(lan|wan|ict|it|pc|ups|led|lcd|usb|hdmi|vga|ssd|hdd|ram|cpu|gpu|cctv|dvr|nvr|wifi|voip|ip|id|ncr|car|barmm|dpwh|bir|lgu|deped|doh|dilg|dost|dict|lto|mtrcb|sec|sss|gsis|pnp|afp|bfp|bjmp|ched|tesda|neda|dbm|dof|dti|dole|denr|da|dar|dswd|dot|dotr|doe|psa|coa|csc|comelec|deo|rhu|i|ii|iii|iv|v|vi|vii|viii|ix|x|xi|xii)$/i;
+  const minorWords = /^(a|an|the|and|but|or|for|nor|on|at|to|from|by|in|of|with)$/i;
+
+  return s.toLowerCase().replace(/\b([a-z0-9']+)\b/g, (word, _, offset, full) => {
+    if (word === "philgeps") return "PhilGEPS";
+    if (keepUpper.test(word)) return word.toUpperCase();
+    const prev = offset > 0 ? full.charAt(offset - 1) : "";
+    const afterBoundary = offset === 0 || prev === "-" || prev === "(" || prev === "/" || prev === ":";
+    if (!afterBoundary && minorWords.test(word)) return word;
+    return word.charAt(0).toUpperCase() + word.slice(1);
+  });
+};
+
 const isUnnumberedAward = id =>
-    typeof id === "string" && id.includes(":NO-AWARD-NO-");
+  typeof id === "string" && id.includes(":NO-AWARD-NO-");
 
-const bidRefBadge = (ref, title = "Bid Reference Number") =>
-    `<span class="ref ref-bid" title="${esc(title)}">Bid ${esc(ref ?? "—")}</span>`;
-
-const AWARD_LINK_ICON = `<svg class="ref-ext-icon" xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>`;
-
-const refBadge = (ref, awardId) => {
-    if (!awardId || isUnnumberedAward(awardId)) {
-        return bidRefBadge(ref, isUnnumberedAward(awardId)
-            ? "Award notice number not in source; showing the bid reference number"
-            : "Bid Reference Number");
-    }
-    return bidRefBadge(ref) +
-        `<a href="https://philgeps.gov.ph/Indexes/viewAwardNotice/${esc(awardId)}" ` +
-        `target="_blank" rel="noopener noreferrer" class="ref-link" ` +
-        `title="Click to view full details about this bid on PhilGEPS">` +
-        `<span class="ref ref-award"><span>Award ${esc(awardId)}</span>${AWARD_LINK_ICON}</span></a>`;
+const refBadgesHTML = (bidRef, awardId, sizeClass = "text-[10px] px-1.5 py-0.5 rounded-md") => {
+  const pillCls = `${sizeClass} font-sans font-medium tabular-nums bg-[#f1f5f9] text-[#475569] border border-[#e2e8f0] dark:bg-slate-800/90 dark:text-slate-300 dark:border-slate-700`;
+  const bidBadge = `<span class="${pillCls}" title="Bid Reference Number">Bid ${esc(bidRef ?? "—")}</span>`;
+  if (!awardId || isUnnumberedAward(awardId)) return bidBadge;
+  return `${bidBadge}<a href="https://philgeps.gov.ph/Indexes/viewAwardNotice/${esc(awardId)}" target="_blank" rel="noopener noreferrer" class="${pillCls} hover:bg-slate-200/80 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-white transition inline-flex items-center gap-0.5" title="View award notice on PhilGEPS">Award ${esc(awardId)} ↗</a>`;
 };
-
-const supplierLine = awardee => awardee
-    ? `<div class="cmp-supplier"><strong>Supplier:</strong> ${esc(awardee)}</div>`
-    : "";
 
 const itemSubLabel = l => l.item_secondary ??
-    (l.item_name && l.item_name !== l.item ? l.item_name : null);
+  (l.item_name && l.item_name !== l.item ? l.item_name : null);
 
-const lotRange = p => {
-    if (!p.n_lots || p.lot_min == null) return "n/a";
-    return p.lot_min === p.lot_max
-        ? peso(p.lot_min)
-        : `${peso(p.lot_min)} – ${peso(p.lot_max)}`;
+const BASIS_PILL_CLASSES = {
+  per_item: "bg-[#ecfdf5] text-[#047857] border border-[#a7f3d0] dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30",
+  whole_lot: "bg-[#fef3c7] text-[#b45309] border border-[#fde68a] dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30"
 };
 
-const sumRef = e => {
-    const bid = `Bid ${esc(e.bid_ref || "—")}`;
-    return !e.award_id || isUnnumberedAward(e.award_id)
-        ? bid
-        : `${bid} · Award ${esc(e.award_id)}`;
+const basisBadgeHTML = l => {
+  if (l.comparable) {
+    return `<span class="inline-flex items-center text-[10px] font-medium px-1.5 py-0.5 rounded-md ${BASIS_PILL_CLASSES.per_item}">Per-item est.</span>`;
+  }
+  return `<span class="inline-flex items-center text-[10px] font-medium px-1.5 py-0.5 rounded-md ${BASIS_PILL_CLASSES.whole_lot}">${l.item_budget != null ? "Whole lot" : "No price"}</span>`;
 };
 
-const sumWhere = e => [e.region || "Unspecified region", e.entity]
-    .filter(Boolean).map(esc).join(" · ");
-
-const sumCard = (e, kind, label, compact = false, priceKey = "unit_budget") => {
-    if (!e) return "";
-    const sub = itemSubLabel(e);
-    const titleBits = [e.item, sub, e.entity, e.address, e.region, e.awardee]
-        .filter(Boolean).join(" · ");
-    return `<button type="button" class="sum-card ${kind}${compact ? " compact" : ""}" ` +
-           `${e.address_id != null ? `data-id="${esc(e.address_id)}"` : ""} ` +
-           `title="Focus on the map — ${esc(titleBits)}">` +
-           `<span class="sum-label">${esc(label)}</span>` +
-           `<strong class="sum-price">${peso(e[priceKey])}</strong>` +
-           `<span class="sum-item">${esc(e.item || "Item")}</span>` +
-           (sub ? `<span class="sum-sub">${esc(sub)}</span>` : "") +
-           `<span class="sum-meta">${sumWhere(e)}</span>` +
-           `<span class="sum-ref">${sumRef(e)} · ${num(e.quantity)} ${esc(e.uom || "")}</span>` +
-           `</button>`;
+const sumRefText = e => {
+  const bid = `Bid ${esc(e.bid_ref || "—")}`;
+  return !e.award_id || isUnnumberedAward(e.award_id)
+    ? bid
+    : `${bid} · Award ${esc(e.award_id)}`;
 };
 
-const pesoCompact = n => {
-    if (n == null) return "n/a";
-    const abs = Math.abs(n);
-    if (abs < 1000) return peso(n);
+const lotRangeText = p => {
+  if (!p.n_lots || p.lot_min == null) return "n/a";
+  return p.lot_min === p.lot_max
+    ? pesoShort(p.lot_min)
+    : `${pesoShort(p.lot_min)} – ${pesoShort(p.lot_max)}`;
+};
 
-    const units = [
-        { div: 1e9, suffix: "B" },
-        { div: 1e6, suffix: "M" },
-        { div: 1e3, suffix: "k" },
-    ];
+const median = arr => {
+  if (!arr.length) return null;
+  const s = [...arr].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+};
 
-    for (const { div, suffix } of units) {
-        if (abs >= div) {
-            const raw = abs / div;
-            if (raw >= 1000 && suffix !== "B") continue;
+const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-            const intDigits = Math.max(1, Math.floor(Math.log10(raw)) + 1);
-            const decimals = Math.max(0, 3 - intDigits);
-            const factor = Math.pow(10, decimals);
-            let ceiled = Math.ceil(raw * factor) / factor;
+// =========================================================================
+// 2. Application Constants, UNSPSC Fallback Map & State
+// =========================================================================
+const FILTER_STORAGE_KEY = "procurement-filters-v2";
+const FILTERS_DATA_CACHE_KEY = "procurement-filters-data-v2";
+const RECENT_SEARCH_STORAGE_KEY = "procurement-recent-searches-v2";
+const DEFAULT_RECENT_SEARCHES = ["laptop", "printer", "server", "monitor", "software"];
+const MAX_RECENT_CHIPS = 20;
+const MAX_CHIP_TERM_LEN = 20;
 
-            if (ceiled >= 1000 && suffix === "k") {
-                const mVal = Math.ceil((abs / 1e6) * 100) / 100;
-                const sign = n < 0 ? "-" : "";
-                return "PHP " + sign + Number(mVal.toFixed(2)).toString() + "M";
-            }
+const BUDGET_MIN = 0;
+const BUDGET_MAX = 10000000;
+const BUDGET_GUIDEPOSTS = [0, 1000000, 2000000, 5000000, 10000000];
+const BUDGET_SNAP_THRESHOLD = 50000;
+const BUDGET_MIN_GAP = 1000;
+const REGION_CLUSTER_MAX_ZOOM = 7;
 
-            const sign = n < 0 ? "-" : "";
-            return "PHP " + sign + Number(ceiled.toFixed(decimals)).toString() + suffix;
-        }
+const UNSPSC_SEGMENTS = {
+  "26000000": "Power Generation & Distribution",
+  "32000000": "Electronic Components & Supplies",
+  "39000000": "Electrical Systems & Wire Management",
+  "43000000": "IT, Broadcasting & Telecommunications",
+  "44000000": "Office Equipment & Supplies",
+  "45000000": "Printing, Photo & Audio-Visual",
+  "46000000": "Security & Safety Equipment",
+  "52000000": "Consumer Electronics",
+  "55000000": "Published Products",
+  "81000000": "IT & Engineering Services",
+  "83000000": "Telecom & Information Services"
+};
+
+const UNSPSC_FAMILIES = {
+  "communications devices and accessories": { code: "43190000", segCode: "43000000" },
+  "components for information technology or broadcasting or telecommunications": { code: "43200000", segCode: "43000000" },
+  "computer equipment and accessories": { code: "43210000", segCode: "43000000" },
+  "data voice or multimedia network equipment or platforms and accessories": { code: "43220000", segCode: "43000000" },
+  "software": { code: "43230000", segCode: "43000000" },
+  "office machines and their supplies and accessories": { code: "44100000", segCode: "44000000" },
+  "printing and publishing equipment": { code: "45100000", segCode: "45000000" },
+  "audio and visual presentation and composing equipment": { code: "45110000", segCode: "45000000" },
+  "photographic or filming or video equipment": { code: "45120000", segCode: "45000000" },
+  "photographic and recording media": { code: "45130000", segCode: "45000000" },
+  "security surveillance and detection": { code: "46170000", segCode: "46000000" },
+  "consumer electronics": { code: "52160000", segCode: "52000000" },
+  "electronic reference material": { code: "55110000", segCode: "55000000" },
+  "printed circuits and integrated circuits and microassemblies": { code: "32100000", segCode: "32000000" },
+  "electronic hardware and component parts and accessories": { code: "32130000", segCode: "32000000" },
+  "automation control devices and components and accessories": { code: "32150000", segCode: "32000000" },
+  "batteries and generators and kinetic power transmission": { code: "26110000", segCode: "26000000" },
+  "electrical wire and cable and harness": { code: "26120000", segCode: "26000000" },
+  "electrical wire management devices and accessories and supplies": { code: "39130000", segCode: "39000000" },
+  "computer services": { code: "81110000", segCode: "81000000" },
+  "information technology service delivery": { code: "81160000", segCode: "81000000" },
+  "telecommunications media services": { code: "83110000", segCode: "83000000" },
+  "information services": { code: "83120000", segCode: "83000000" }
+};
+
+function resolveUnspscMeta(cat) {
+  const rawName = String(cat?.name || "");
+  const norm = rawName.trim().toLowerCase().replace(/\s+/g, " ");
+  const fb = UNSPSC_FAMILIES[norm] || { code: "43210000", segCode: "43000000" };
+  const segCode = cat?.unspsc_segment_code || fb.segCode;
+  return {
+    name: rawName,
+    n: Number(cat?.n) || 0,
+    unspsc_code: cat?.unspsc_code || fb.code,
+    unspsc_family: cat?.unspsc_family || smartCase(rawName),
+    unspsc_segment_code: segCode,
+    unspsc_segment: cat?.unspsc_segment || UNSPSC_SEGMENTS[segCode] || "ICT & Related Equipment"
+  };
+}
+
+const state = {
+  search: "",
+  region: "",
+  province: "",
+  city: "",
+  category: "",
+  minBudget: BUDGET_MIN,
+  maxBudget: BUDGET_MAX,
+  summaryBasis: "per_item",
+  selectedCompare: [], // [{ id, entities }]
+  dockExpanded: false,
+  railCollapsed: false,
+  mobileRailCollapsed: false,
+  activeLocationId: null,
+  sortOpen: false,
+  sortBy: "price",      // "price" | "type" | "alpha" | "region"
+  sortDirs: {
+    price: "asc",
+    type: "per_item",
+    alpha: "asc",
+    region: "asc"
+  },
+  sortExplicit: false
+};
+
+let FILTERS = null;
+let agencyMeta = {};
+let markersById = {};
+let propsById = {};
+let featureById = {};
+let lastFeatures = [];
+let lastIsItemMode = false;
+let lastItemQuery = "";
+let isClusterMode = true;
+let pendingFocusId = null;
+let suppressNextPinClick = false;
+
+let lastMode = "";
+let fitNext = false;
+let refreshTimer = null;
+let commitTimer = null;
+let suggestTimer = null;
+let lastSearchHadResults = false;
+let activeDidYouMean = "";
+let activePopupAbort = null;
+let activeSuggestAbort = null;
+let activeRefreshAbort = null;
+let lastSummaryData = null;
+
+const popupContractsCache = {};
+const contractDrawerCache = {};
+
+function getLocationRegion(p) {
+  if (p?.region) return p.region;
+  const names = String(p?.entities || "").split(";").map(s => s.trim()).filter(Boolean);
+  for (const name of names) {
+    if (agencyMeta[name]?.region) return agencyMeta[name].region;
+  }
+  return "Unspecified Region";
+}
+
+function getLocationMeta(p) {
+  const names = String(p?.entities || "").split(";").map(s => s.trim()).filter(Boolean);
+  for (const name of names) {
+    if (agencyMeta[name]) {
+      const m = agencyMeta[name];
+      const parts = [m.region, m.city].filter(Boolean);
+      if (parts.length) return parts.join(" · ");
     }
-
-    return peso(n);
-};
-
-// Normalize ALL-CAPS database strings for cleaner popup/drawer readability while keeping acronyms
-const smartCase = str => {
-    const s = String(str ?? "").trim();
-    if (!s) return "";
-    if (/[a-z]/.test(s)) return s.charAt(0).toUpperCase() + s.slice(1);
-
-    const keepUpper = /^(lan|wan|ict|it|pc|ups|led|lcd|usb|hdmi|vga|ssd|hdd|ram|cpu|gpu|cctv|dvr|nvr|wifi|voip|ip|id|ncr|car|barmm|dpwh|bir|lgu|deped|doh|dilg|dost|dict|lto|sec|sss|gsis|pnp|afp|bfp|bjmp|ched|tesda|neda|dbm|dof|dti|dole|denr|da|dar|dswd|dot|dotr|doe|psa|coa|csc|comelec|deo|rhu|i|ii|iii|iv|v|vi|vii|viii|ix|x|xi|xii)$/i;
-    const minorWords = /^(a|an|the|and|but|or|for|nor|on|at|to|from|by|in|of|with)$/i;
-
-    return s.toLowerCase().replace(/\b([a-z0-9']+)\b/g, (word, _, offset, full) => {
-        if (word === "philgeps") return "PhilGEPS";
-        if (keepUpper.test(word)) return word.toUpperCase();
-        const prev = offset > 0 ? full.charAt(offset - 1) : "";
-        const afterBoundary = offset === 0 || prev === "-" || prev === "(" || prev === "/" || prev === ":";
-        if (!afterBoundary && minorWords.test(word)) return word;
-        return word.charAt(0).toUpperCase() + word.slice(1);
-    });
-};
-
-let summaryTab = "per_item";
-
-function renderSummary(summary) {
-    const el = $("summary");
-    if (!el) return;
-
-    const flat = summary && summary.national
-        ? {
-            per_item: { available: summary.available || 0, national: summary.national, regions: summary.regions || [] },
-            whole_lot: { available: 0, national: null, regions: [] }
-          }
-        : null;
-
-    const data = flat || {
-        per_item: (summary && summary.per_item) || { available: 0, national: null, regions: [] },
-        whole_lot: (summary && summary.whole_lot) || { available: 0, national: null, regions: [] },
-    };
-
-    const hasItems = (data.per_item.available || 0) > 0;
-    const hasLots = (data.whole_lot.available || 0) > 0;
-
-    if (!hasItems && !hasLots) {
-        el.hidden = false;
-        el.innerHTML =
-            `<div class="bench-card">` +
-              `<div class="bench-head"><span class="status-kicker">Price Summary</span></div>` +
-              `<p class="sum-empty">No budget values in this search can be ranked as prices.</p>` +
-            `</div>`;
-        return;
-    }
-
-    if (summaryTab === "per_item" && !hasItems) summaryTab = "whole_lot";
-    if (summaryTab === "whole_lot" && !hasLots) summaryTab = "per_item";
-
-    const active = data[summaryTab];
-    const priceKey = summaryTab === "per_item" ? "unit_budget" : "item_budget";
-    const nat = active.national || {};
-    const lo = nat.lowest;
-    const hi = nat.highest;
-
-    const kpiCell = (entry, kind, label, val) => {
-        const clickable = entry && entry.address_id != null;
-        const tag = clickable ? "button" : "div";
-        const attrs = clickable
-            ? `type="button" data-id="${esc(entry.address_id)}" title="Focus ${esc(smartCase(entry.entity))} on map"`
-            : "";
-        return `<${tag} class="kpi-cell ${kind}${clickable ? " is-link" : ""}" ${attrs}>` +
-                 `<span class="kpi-label">${label}</span>` +
-                 `<strong class="kpi-val">${val}</strong>` +
-               `</${tag}>`;
-    };
-
-    const extremeCard = (entry, kind, badgeText) => {
-        if (!entry) return "";
-        const categ = smartCase(entry.item) || "Uncategorized";
-        const agency = smartCase(entry.entity) || "Agency";
-        const region = entry.region || "Unspecified";
-        const clickable = entry.address_id != null;
-
-        return `<button type="button" class="ext-row ${kind}" ` +
-                 `${clickable ? `data-id="${esc(entry.address_id)}"` : "disabled"} ` +
-                 `title="Focus ${esc(agency)} (${esc(region)}) on map">` +
-                 `<div class="ext-top">` +
-                   `<span class="ext-badge ${kind}">${badgeText}</span>` +
-                   `<span class="ext-price">${peso(entry[priceKey])}</span>` +
-                 `</div>` +
-                 `<div class="ext-agency">${esc(agency)}</div>` +
-                 `<div class="ext-meta-row">` +
-                   `<span class="ext-categ">${esc(categ)}</span>` +
-                   `<span class="ext-region">${esc(region)}</span>` +
-                 `</div>` +
-                 `<div class="ext-foot">${sumRef(entry)} · ${num(entry.quantity)} ${esc(entry.uom || "")}</div>` +
-               `</button>`;
-    };
-
-    const regions = active.regions || [];
-    const globalLoVal = lo && typeof lo[priceKey] === "number" ? lo[priceKey] : null;
-    const globalHiVal = hi && typeof hi[priceKey] === "number" ? hi[priceKey] : null;
-    const globalSpan = (globalLoVal != null && globalHiVal != null && globalHiVal > globalLoVal)
-        ? globalHiVal - globalLoVal
-        : 0;
-
-    const regionRows = regions.map(rg => {
-        const rLo = rg.lowest && typeof rg.lowest[priceKey] === "number" ? rg.lowest[priceKey] : null;
-        const rHi = rg.highest && typeof rg.highest[priceKey] === "number" ? rg.highest[priceKey] : null;
-
-        const lowChip = rg.lowest && rg.lowest.address_id != null
-            ? `<button type="button" class="reg-chip low" data-id="${esc(rg.lowest.address_id)}" ` +
-              `title="Lowest in ${esc(rg.region)}: ${peso(rLo)} — ${esc(smartCase(rg.lowest.entity))}">` +
-              `Low ${pesoCompact(rLo)}</button>`
-            : "";
-        const highChip = rg.highest && rg.highest.address_id != null
-            ? `<button type="button" class="reg-chip high" data-id="${esc(rg.highest.address_id)}" ` +
-              `title="Highest in ${esc(rg.region)}: ${peso(rHi)} — ${esc(smartCase(rg.highest.entity))}">` +
-              `High ${pesoCompact(rHi)}</button>`
-            : "";
-
-        let barHtml = "";
-        if (globalSpan > 0 && rLo != null && rHi != null) {
-            const leftPct = Math.max(0, Math.min(100, ((rLo - globalLoVal) / globalSpan) * 100));
-            const rightPct = Math.max(0, Math.min(100 - leftPct, 100 - ((rHi - globalLoVal) / globalSpan) * 100));
-            const widthPct = Math.max(8, 100 - leftPct - rightPct);
-            barHtml = `<div class="reg-bar"><span style="left:${leftPct.toFixed(1)}%;width:${widthPct.toFixed(1)}%"></span></div>`;
-        }
-
-        return `<div class="reg-row">` +
-                 `<div class="reg-main">` +
-                   `<span class="reg-name">${esc(rg.region)}</span>` +
-                   `<span class="reg-median" title="Regional median">${peso(rg.median)}</span>` +
-                 `</div>` +
-                 barHtml +
-                 `<div class="reg-sub">` +
-                   `<span class="reg-count">${num(rg.count)} line${rg.count === 1 ? "" : "s"} · median</span>` +
-                   `<div class="reg-chips">${lowChip}${highChip}</div>` +
-                 `</div>` +
-               `</div>`;
-    }).join("");
-
-    el.hidden = false;
-    el.innerHTML =
-        `<div class="bench-card">` +
-          `<div class="bench-head">` +
-            `<span class="status-kicker">Price Summary</span>` +
-            `<div class="seg-tabs" role="tablist" aria-label="Pricing basis">` +
-              `<button type="button" class="seg-tab${summaryTab === "per_item" ? " active" : ""}" ` +
-                      `data-tab="per_item" ${hasItems ? "" : "disabled"}>` +
-                `Per item <span>${num(data.per_item.available || 0)}</span>` +
-              `</button>` +
-              `<button type="button" class="seg-tab${summaryTab === "whole_lot" ? " active" : ""}" ` +
-                      `data-tab="whole_lot" ${hasLots ? "" : "disabled"}>` +
-                `Whole lot <span>${num(data.whole_lot.available || 0)}</span>` +
-              `</button>` +
-            `</div>` +
-          `</div>` +
-
-          `<div class="kpi-strip">` +
-            kpiCell(lo, "low", "Lowest", lo ? pesoCompact(lo[priceKey]) : "n/a") +
-            kpiCell(null, "mid", "Median", nat.median != null ? pesoCompact(nat.median) : "n/a") +
-            kpiCell(hi, "high", "Highest", hi ? pesoCompact(hi[priceKey]) : "n/a") +
-          `</div>` +
-
-          `<div class="ext-list">` +
-            extremeCard(lo, "low", summaryTab === "per_item" ? "Lowest / item" : "Smallest lot") +
-            extremeCard(hi, "high", summaryTab === "per_item" ? "Highest / item" : "Largest lot") +
-          `</div>` +
-
-          (regions.length
-            ? `<details class="reg-details" open>` +
-                `<summary>` +
-                  `<span>Regional breakdown (${regions.length} region${regions.length === 1 ? "" : "s"})</span>` +
-                  `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" ` +
-                       `fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
-                    `<polyline points="6 9 12 15 18 9"></polyline>` +
-                  `</svg>` +
-                `</summary>` +
-                `<div class="reg-list">${regionRows}</div>` +
-              `</details>`
-            : "") +
-
-          `<div class="bench-foot">` +
-            (summaryTab === "per_item"
-                ? "Unit estimates derived from line-item quantities."
-                : "Whole-lot contract totals; not unit prices.") +
-          `</div>` +
-        `</div>`;
-
-    syncRegChipWidth(el);
-    el._lastSummary = summary;
+  }
+  if (p?.region) return p.region;
+  return p?.precision ? `${smartCase(p.precision)} precision` : "Philippines";
 }
 
-function syncRegChipWidth(container = $("summary")) {
-    if (!container) return;
-    const chips = [...container.querySelectorAll(".reg-chip")];
-    if (!chips.length) return;
-
-    chips.forEach(chip => {
-        chip.style.removeProperty("--reg-chip-w");
-    });
-
-    const maxW = Math.ceil(
-        Math.max(...chips.map(chip => chip.getBoundingClientRect().width))
-    );
-
-    if (maxW > 0) {
-        container.style.setProperty("--reg-chip-w", `${maxW}px`);
-    }
-}
-
-function clearSummary() {
-    const el = $("summary");
-    if (el) { el.hidden = true; el.innerHTML = ""; }
-}
-
-const itemPriceRows = p => {
-    if (!p.n_comparable) {
-        return `<dt>Whole lot budget</dt><dd>${lotRange(p)}</dd>`;
-    }
-    const units = p.min_unit === p.max_unit
-        ? `<dt>Budget/item (est.)</dt><dd>${peso(p.min_unit)}</dd>`
-        : `<dt>Budget/item (est.)</dt><dd>${peso(p.min_unit)} to ${peso(p.max_unit)}</dd>` +
-          `<dt>Median (est.)</dt><dd>${peso(p.median_unit)}</dd>`;
-    return units + (p.n_lots ? `<dt>Lot totals</dt><dd>${lotRange(p)}</dd>` : "");
-};
-
-const itemPriceLines = p => {
-    let out = "";
-    if (p.n_comparable) {
-        const range = p.min_unit === p.max_unit
-            ? peso(p.min_unit)
-            : `${peso(p.min_unit)} – ${peso(p.max_unit)}`;
-        const median = p.min_unit !== p.max_unit && p.median_unit != null
-            ? ` · median ${peso(p.median_unit)}`
-            : "";
-        out += `<span class="meta meta-price"><span class="meta-label">Budget/item (est.)</span> ${range}${median}</span>`;
-    }
-    if (p.n_lots) {
-        out += `<span class="meta meta-price"><span class="meta-label">Total lot budget</span> ${lotRange(p)}</span>`;
-    }
-    return out;
-};
-
-const priceTag = (kind, text) => `<span class="price-tag tag-${kind}">${text}</span>`;
-
-const linePrice = l => l.comparable
-    ? peso(l.unit_budget) + priceTag("unit", "Per-item est.")
-    : (l.item_budget != null
-        ? peso(l.item_budget) + priceTag("lot", "Whole lot")
-        : "n/a" + priceTag("lot", "No price"));
-
-const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-
-// --- Theme toggle ---
-const themeBtn = $("themeToggle");
-const THEME_ICONS = {
-    dark: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"></path></svg>`,
-    light: `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.9 4.9 1.4 1.4"></path><path d="m17.7 17.7 1.4 1.4"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m4.9 19.1 1.4-1.4"></path><path d="m17.7 6.3 1.4-1.4"></path></svg>`
-};
-
-function applyTheme(theme) {
-    const root = document.documentElement;
-    root.classList.add("theme-switching");
-    root.dataset.theme = theme;
-
-    // Force immediate style recalculation before re-enabling transitions
-    void root.offsetWidth;
-    requestAnimationFrame(() => {
-        root.classList.remove("theme-switching");
-    });
-
-    if (!themeBtn) return;
-    themeBtn.innerHTML = THEME_ICONS[theme];
-    themeBtn.title = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
-    themeBtn.setAttribute("aria-label", themeBtn.title);
-    themeBtn.setAttribute("aria-pressed", String(theme === "dark"));
-}
-
-applyTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light");
-
-if (themeBtn) {
-    themeBtn.addEventListener("click", () => {
-        const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-        applyTheme(next);
-        try { localStorage.setItem("procurement-theme", next); } catch (e) {}
-    });
-}
-
-// --- About / Help Modal ---
-const helpBtn = $("helpBtn");
-const helpModal = $("helpModal");
-const closeHelpBtn = $("closeHelpBtn");
-const closeHelpDone = $("closeHelpDone");
-
-function openHelpModal() {
-    if (!helpModal) return;
-    helpModal.hidden = false;
-    closeHelpBtn?.focus();
-}
-
-function closeHelpModal() {
-    if (!helpModal || helpModal.hidden) return;
-    helpModal.hidden = true;
-    helpBtn?.focus();
-}
-
-if (helpBtn) helpBtn.addEventListener("click", openHelpModal);
-if (closeHelpBtn) closeHelpBtn.addEventListener("click", closeHelpModal);
-if (closeHelpDone) closeHelpDone.addEventListener("click", closeHelpModal);
-if (helpModal) {
-    helpModal.addEventListener("click", e => {
-        if (e.target === helpModal) closeHelpModal();
-    });
-}
-
-
-// --- Map Initialization, Zoom Bounds & Soft-Halo Nodes ---
+// =========================================================================
+// 3. Map Initialization, Region Clustering & Zoom Controls
+// =========================================================================
 const DEFAULT_VIEW = {
-    center: [12.8797, 121.7740],
-    zoom: 6
+  center: [12.8797, 121.7740],
+  zoom: 6
 };
 
 const PH_BOUNDS = L.latLngBounds(
-    [-6.0, 102.0],  // Southwest
-    [32.0, 140.0]   // Northeast
+  [-6.0, 102.0],
+  [32.0, 140.0]
 );
 
 const map = L.map("map", {
-    center: DEFAULT_VIEW.center,
-    zoom: DEFAULT_VIEW.zoom,
-    minZoom: 6,
-    maxZoom: 19,
-    maxBounds: PH_BOUNDS,
-    maxBoundsViscosity: 0.85
+  center: DEFAULT_VIEW.center,
+  zoom: DEFAULT_VIEW.zoom,
+  minZoom: 5,
+  maxZoom: 19,
+  maxBounds: PH_BOUNDS,
+  maxBoundsViscosity: 0.85
 });
 
-L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 19,
-    attribution: "&copy; OpenStreetMap contributors"
-}).addTo(map);
+const BASEMAPS = {
+  osm: {
+    label: "Standard",
+    subtitle: "OpenStreetMap",
+    url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    options: { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" }
+  },
+  light: {
+    label: "Clean Light",
+    subtitle: "Minimal canvas",
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    options: { maxZoom: 19, maxNativeZoom: 16, attribution: "Tiles &copy; Esri" }
+  },
+  topo: {
+    label: "Terrain",
+    subtitle: "Topographic relief",
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",
+    options: { maxZoom: 19, attribution: "Tiles &copy; Esri" }
+  },
+  satellite: {
+    label: "Satellite",
+    subtitle: "Aerial imagery",
+    url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    options: { maxZoom: 19, attribution: "Tiles &copy; Esri" }
+  }
+};
 
-function resetMapView() {
-    map.closePopup();
+let activeBasemap = "osm";
+try {
+  const savedBasemap = localStorage.getItem("wbw-basemap");
+  if (savedBasemap && BASEMAPS[savedBasemap]) activeBasemap = savedBasemap;
+} catch {}
 
-    const cur = map.getCenter();
-    const alreadyCentered =
-        map.getZoom() === DEFAULT_VIEW.zoom &&
-        Math.abs(cur.lat - DEFAULT_VIEW.center[0]) < 0.02 &&
-        Math.abs(cur.lng - DEFAULT_VIEW.center[1]) < 0.02;
+let activeTileLayer = null;
+let layerControlEl = null;
 
-    if (alreadyCentered) return;
+function setBasemap(key, persist = true) {
+  const nextKey = BASEMAPS[key] ? key : "osm";
+  const cfg = BASEMAPS[nextKey];
+  activeBasemap = nextKey;
 
-    map.setView(DEFAULT_VIEW.center, DEFAULT_VIEW.zoom, {
-        animate: !reduce,
-        duration: 0.45
+  if (activeTileLayer && map.hasLayer(activeTileLayer)) {
+    map.removeLayer(activeTileLayer);
+  }
+  activeTileLayer = L.tileLayer(cfg.url, cfg.options).addTo(map);
+  if (typeof activeTileLayer.bringToBack === "function") activeTileLayer.bringToBack();
+
+  const mapEl = map.getContainer ? map.getContainer() : $("map");
+  if (mapEl) mapEl.dataset.basemap = nextKey;
+
+  if (layerControlEl) {
+    layerControlEl.querySelectorAll(".map-layer-opt").forEach(btn => {
+      const active = btn.dataset.basemap === nextKey;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-checked", String(active));
     });
+  }
+
+  if (persist) {
+    try { localStorage.setItem("wbw-basemap", nextKey); } catch {}
+  }
 }
 
-// Custom Reset Zoom control stacked cleanly under Leaflet's +/- zoom bar
-const ResetZoomControl = L.Control.extend({
-    options: { position: "topleft" },
-    onAdd() {
-        const container = L.DomUtil.create("div", "leaflet-bar leaflet-control");
-        const btn = L.DomUtil.create("a", "leaflet-reset-zoom", container);
-        btn.href = "#";
-        btn.title = "Reset map zoom";
-        btn.setAttribute("role", "button");
-        btn.setAttribute("aria-label", "Reset map zoom");
-        btn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>`;
+setBasemap(activeBasemap, false);
 
-        L.DomEvent.disableClickPropagation(container);
-        L.DomEvent.on(btn, "click", e => {
-            L.DomEvent.preventDefault(e);
-            resetMapView();
-        });
-        return container;
+function closeLayerMenu() {
+  document.body?.classList?.remove("has-layer-menu-open");
+  if (!layerControlEl) return;
+  const menu = layerControlEl.querySelector(".map-layer-menu");
+  const toggle = layerControlEl.querySelector(".leaflet-layer-toggle");
+  layerControlEl.classList.remove("is-open");
+  if (menu) menu.hidden = true;
+  if (toggle) toggle.setAttribute("aria-expanded", "false");
+}
+
+function syncMobileBottomStack() {
+  const rootStyle = document.documentElement?.style;
+  if (!rootStyle) return;
+  if (window.innerWidth >= 1024 || !state.mobileRailCollapsed) {
+    rootStyle.removeProperty("--compare-dock-h");
+    rootStyle.removeProperty("--mobile-bottom-stack-h");
+    return;
+  }
+  const dockH = $("compareDock")?.offsetHeight || 46;
+  const railH = $("rightRail")?.offsetHeight || 72;
+  rootStyle.setProperty("--compare-dock-h", `${dockH}px`);
+  rootStyle.setProperty("--mobile-bottom-stack-h", `${dockH + railH}px`);
+}
+
+function syncMapControlOffset() {
+  const topLeft = $("top-left");
+  const zoomCorner = document.querySelector(".leaflet-top.leaflet-left");
+  if (!topLeft || !zoomCorner) return;
+  const w = window.innerWidth;
+  const h = topLeft.offsetHeight || 90;
+  const isDesktop = w >= 1024;
+  const baseTop = isDesktop ? 14 : (w < 768 ? 10 : 12);
+  const leftOffset = isDesktop ? 14 : (w < 768 ? 10 : 12);
+  const topOffset = baseTop + h + 10;
+  zoomCorner.style.top = `${topOffset}px`;
+  zoomCorner.style.left = `${leftOffset}px`;
+
+  const legend = $("legendCard");
+  if (legend) {
+    const controlsH = zoomCorner.offsetHeight || 166;
+    const gap = isDesktop ? 10 : 8;
+    legend.style.top = `${topOffset + controlsH + gap}px`;
+    legend.style.left = `${leftOffset}px`;
+  }
+
+  syncMobileBottomStack();
+}
+
+function applyTheme(theme, persist = false) {
+  const next = theme === "dark" ? "dark" : "light";
+  const root = document.documentElement;
+  root.classList.add("theme-switching");
+  root.dataset.theme = next;
+  void root.offsetWidth;
+  requestAnimationFrame(() => root.classList.remove("theme-switching"));
+
+  ["themeToggleBtn", "mobileThemeBtn"].forEach(id => {
+    const btn = $(id);
+    if (btn) {
+      btn.setAttribute("aria-pressed", String(next === "dark"));
+      btn.title = next === "dark" ? "Switch to light theme" : "Switch to dark theme";
     }
+  });
+
+  if (persist) {
+    try {
+      localStorage.setItem("procurement-theme", next);
+      localStorage.setItem("wbw-theme", next);
+    } catch {}
+  }
+}
+
+applyTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light", false);
+
+function resetMapView() {
+  map.closePopup();
+  const cur = map.getCenter();
+  const alreadyCentered =
+    map.getZoom() === DEFAULT_VIEW.zoom &&
+    Math.abs(cur.lat - DEFAULT_VIEW.center[0]) < 0.02 &&
+    Math.abs(cur.lng - DEFAULT_VIEW.center[1]) < 0.02;
+  if (alreadyCentered) return;
+
+  if (reduceMotion) {
+    map.setView(DEFAULT_VIEW.center, DEFAULT_VIEW.zoom);
+  } else {
+    map.flyTo(DEFAULT_VIEW.center, DEFAULT_VIEW.zoom, { duration: 0.55 });
+  }
+}
+
+const ResetZoomControl = L.Control.extend({
+  options: { position: "topleft" },
+  onAdd() {
+    const container = L.DomUtil.create("div", "leaflet-bar leaflet-control leaflet-reset-bar");
+    const btn = L.DomUtil.create("a", "", container);
+    btn.href = "#";
+    btn.title = "Reset map zoom to Philippines";
+    btn.setAttribute("role", "button");
+    btn.setAttribute("aria-label", "Reset map zoom");
+    btn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>`;
+    L.DomEvent.disableClickPropagation(container);
+    L.DomEvent.on(btn, "click", e => {
+      L.DomEvent.preventDefault(e);
+      resetMapView();
+    });
+    return container;
+  }
 });
 new ResetZoomControl().addTo(map);
 
-function createNodeIcon(_p, tone = "default", isActive = false) {
-    const size = 16;
-    const stateClass = isActive ? "is-active" : `tone-${tone}`;
-
-    return L.divIcon({
-        className: "map-node-wrap",
-        iconSize: [size, size],
-        iconAnchor: [size / 2, size / 2],
-        popupAnchor: [0, -(size / 2 + 4)],
-        html: `<span class="map-node ${stateClass}"></span>`
-    });
-}
-
-let layer = null,
-    markers = {},
-    props = {},
-    selected = [],
-    fitNext = false,
-    lastMode = "",
-    timer = null,
-    trayCollapsed = true,
-    activePopupAbort = null;
-
-const popupContractsCache = {};
-
-function centerPopupOnMap(marker, popup, zoom = map.getZoom()) {
-    const popHeight = popup?.getElement()?.offsetHeight || 320;
-    const mapHeight = map.getSize().y;
-    const idealOffset = Math.max(0, Math.round(popHeight / 2 + 25));
-    const maxSafeOffset = Math.max(0, Math.round(mapHeight / 2 - 36));
-    const yOffset = Math.min(idealOffset, maxSafeOffset);
-
-    const targetPt = map.project(marker.getLatLng(), zoom).subtract([0, yOffset]);
-    const targetLl = map.unproject(targetPt, zoom);
-
-    map.stop();
-    if (reduce) {
-        map.setView(targetLl, zoom);
-    } else if (zoom !== map.getZoom()) {
-        map.flyTo(targetLl, zoom, { duration: 0.55 });
-    } else {
-        map.panTo(targetLl, { animate: true, duration: 0.45 });
-    }
-}
-
-
-// --- Core Rendering Logic ---
-function render(data, popupFn, onOpen, rowFn, sortFn) {
-    if (layer) layer.remove();
-    markers = {}; props = {};
-
-    const isItemSearch = Boolean($("item").value.trim());
-
-    let globalMin = Infinity, globalMax = -Infinity;
-    if (isItemSearch) {
-        data.features.forEach(f => {
-            const p = f.properties;
-            if (p.min_unit != null && p.min_unit > 0 && p.min_unit < globalMin) {
-                globalMin = p.min_unit;
-            }
-            if (p.max_unit != null && p.max_unit > 0 && p.max_unit > globalMax) {
-                globalMax = p.max_unit;
-            }
-        });
-    }
-
-    const getTone = p => {
-        if (isItemSearch && globalMin !== globalMax) {
-            if (p.min_unit != null && p.min_unit === globalMin) return "low";
-            if (p.max_unit != null && p.max_unit === globalMax) return "high";
-        }
-        return "default";
-    };
-
-    const getZOffset = tone => (tone === "low" || tone === "high") ? 500 : 0;
-
-    layer = L.geoJSON(data, {
-        pointToLayer: (f, ll) => {
-            const p = f.properties;
-            const tone = getTone(p);
-            return L.marker(ll, {
-                icon: createNodeIcon(p, tone, false),
-                zIndexOffset: getZOffset(tone),
-                riseOnHover: true
-            });
-        },
-        onEachFeature: (f, l) => {
-            const p = f.properties;
-            markers[p.id] = l;
-            props[p.id] = p;
-            l._onPopupOpen = popup => onOpen(p, l, popup);
-            l.bindPopup(popupFn(p), { minWidth: 260, maxWidth: 360, autoPan: false });
-            l.on("popupopen", e => {
-                l.setIcon(createNodeIcon(p, getTone(p), true));
-                l.setZIndexOffset(1000);
-
-                const targetZoom = l._pendingZoom || map.getZoom();
-                l._pendingZoom = null;
-                l._targetZoom = targetZoom;
-
-                onOpen(p, l, e.popup);
-                centerPopupOnMap(l, e.popup, targetZoom);
-            });
-            l.on("popupclose", () => {
-                const tone = getTone(p);
-                l.setIcon(createNodeIcon(p, tone, false));
-                l.setZIndexOffset(getZOffset(tone));
-            });
-        }
-    }).addTo(map);
-
-    const rows = data.features.map(f => f.properties).sort(sortFn);
-    $("list").innerHTML = rows.map(rowFn).join("");
-
-    markCompare();
-
-    if (fitNext && rows.length) {
-        fitNext = false;
-        map.fitBounds(layer.getBounds().pad(0.08), { maxZoom: 14 });
-    }
-}
-
-function focusLoc(id) {
-    const m = markers[id];
-    if (!m) return;
-    const targetZoom = Math.max(map.getZoom(), 14);
-
-    if (m.isPopupOpen()) {
-        const popup = m.getPopup();
-        m._targetZoom = targetZoom;
-        centerPopupOnMap(m, popup, targetZoom);
-        const listEl = popup?.getElement()?.querySelector(`#refs-${id}`);
-        if (listEl && listEl.querySelector(".more") && m._onPopupOpen) {
-            m._onPopupOpen(popup);
-        }
-        return;
-    }
-
-    m._pendingZoom = targetZoom;
-    m.openPopup();
-}
-
-const popLinePrice = l => {
-    if (l.comparable) return peso(l.unit_budget);
-    return l.item_budget != null ? peso(l.item_budget) : "n/a";
-};
-
-const popLineType = l => {
-    if (l.comparable) return "Per-item est.";
-    return l.item_budget != null ? "Whole lot" : "No price";
-};
-
-const refLine = (ref, right, text, awardId = null, subtitle = "", supplier = "") =>
-    `<li>` +
-      `<div class="top">` +
-        `<div class="refs-badges">${refBadge(ref, awardId)}</div>` +
-        `<span class="amt">${right}</span>` +
-      `</div>` +
-      `<div class="t">${text}</div>` +
-      (subtitle ? `<div class="sub-type">${subtitle}</div>` : "") +
-      (supplier ? `<div class="sub-supplier">${supplier}</div>` : "") +
-    `</li>`;
-
-
-// --- Full contract & comparison tables ---
-const contractDrawerCache = {};
-
-const drawerLinePrice = l => l.comparable
-    ? `<div class="dc-price-stack"><span class="dc-amount">${peso(l.unit_budget)}</span>${priceTag("unit", "Per-item est.")}</div>`
-    : (l.item_budget != null
-        ? `<div class="dc-price-stack"><span class="dc-amount">${peso(l.item_budget)}</span>${priceTag("lot", "Whole lot")}</div>`
-        : `<div class="dc-price-stack"><span class="dc-amount">n/a</span>${priceTag("lot", "No price")}</div>`);
-
-const contractItemTable = c => {
-    const items = c.items || [];
-    if (!items.length) return `<p class="cmp-empty">No item lines recorded for this contract.</p>`;
-    return `<div class="cmp-table-wrap contract-table-wrap"><table>
-             <colgroup>
-               <col class="col-item">
-               <col class="col-qty">
-               <col class="col-budget">
-             </colgroup>
-             <thead><tr><th>Item Details</th><th class="num">Qty</th><th class="num">Indicative budget</th></tr></thead>
-             <tbody>` +
-           items.map(l => `
-             <tr>
-               <td class="item-cell">
-                 <div class="cmp-item-title">${esc(smartCase(l.item || l.item_name || c.title || "Item line"))}</div>
-                 ${itemSubLabel(l) ? `<div class="cmp-line-meta">${esc(smartCase(itemSubLabel(l)))}</div>` : ""}
-               </td>
-               <td class="num qty-cell">${num(l.quantity)} ${esc(l.uom || "")}</td>
-               <td class="num price-cell">${drawerLinePrice(l)}</td>
-             </tr>`).join("") +
-           `</tbody></table></div>`;
-};
-
-const contractCard = c => {
-    const derived = c.derived
-        ? `<small class="derived-note" title="Budget comes from the item lines, not a copied whole-lot ABC">from items</small>`
-        : "";
-    // const meta = [smartCase(c.status), formatDate(c.published)].filter(Boolean).map(esc).join(" · ");
-    const pub = formatDate(c.published);
-    const meta = pub ? `Published ${esc(pub)}` : "";
-    return `<article class="drawer-contract">
-              <div class="dc-head">
-                <div>${refBadge(c.bid_ref, c.award_id)}</div>
-                <div class="dc-budget">${peso(c.abc)}${derived}</div>
-              </div>
-              <h4 class="dc-title">${esc(smartCase(c.title || c.bid_ref))}</h4>
-              <div class="dc-meta">${supplierLine(smartCase(c.awardee))}${meta ? `<div class="detail-meta">${meta}</div>` : ""}</div>
-              ${contractItemTable(c)}
-            </article>`;
-};
-
-const contractYearCards = rows => {
-    const byYear = new Map();
-    rows.forEach(x => {
-        const d = x.published ? new Date(x.published) : null;
-        const year = d && !isNaN(d) ? d.getFullYear() : "Undated";
-        if (!byYear.has(year)) byYear.set(year, []);
-        byYear.get(year).push(x);
-    });
-    return [...byYear.entries()]
-        .sort((a, b) => a[0] === "Undated" ? 1
-            : b[0] === "Undated" ? -1
-            : Number(b[0]) - Number(a[0]))
-        .map(([year, items]) =>
-            `<details class="contract-year" open>` +
-              `<summary>` +
-                `<span class="year-label">${esc(year)}</span>` +
-                `<span class="year-right">` +
-                  `<span class="year-count">${items.length} contract${items.length === 1 ? "" : "s"}</span>` +
-                  `<span class="year-chevron" aria-hidden="true">` +
-                    `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" ` +
-                         `fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">` +
-                      `<polyline points="6 9 12 15 18 9"></polyline>` +
-                    `</svg>` +
-                  `</span>` +
-                `</span>` +
-              `</summary>` +
-              `<div class="contract-year-body">${items.map(contractCard).join("")}</div>` +
-            `</details>`
-        ).join("");
-};
-
-const fetchAllContracts = async id => {
-    const all = [];
-    for (let offset = 0; offset < 20000; offset += 200) {
-        const res = await fetch(`/api/pins/${id}/contracts?limit=200&offset=${offset}&details=1&${filterParams(false)}`);
-        if (!res.ok) throw new Error("bad response");
-        const rows = await res.json();
-        all.push(...rows);
-        if (rows.length < 200) break;
-    }
-    return all;
-};
-
-const contractDrawerKey = id => `${id}:${filterParams(false).toString()}`;
-
-const closeContractDrawer = () => {
-    const d = $("contractDrawer");
-    if (!d) return;
-    d.hidden = true;
-    d.dataset.token = "";
-};
-
-const bindContractClose = () => {
-    const btn = $("closeContractDrawer");
-    if (btn) btn.onclick = closeContractDrawer;
-};
-
-const contractDrawerShell = p => `
-    <div class="cmp-header">
-        <div class="cmp-header-main">
-            <h2>All Contracts</h2>
-            <div class="drawer-agency">${esc(smartCase(p.entities) || "Agency")}</div>
-            <p class="cmp-subtitle drawer-location">${esc(p.address || "No address listed")}</p>
-        </div>
-        <button type="button" class="btn ghost close-cmp" id="closeContractDrawer">Close</button>
-    </div>`;
-
-const openContractDrawer = async p => {
-    const d = $("contractDrawer");
-    if (!d) return;
-    const id = Number(p.id);
-    const key = contractDrawerKey(id);
-    const token = `${key}:${Date.now()}`;
-    d.dataset.token = token;
-    $("cmp").hidden = true;
-    d.hidden = false;
-    d.innerHTML = contractDrawerShell(p) +
-        `<div class="drawer-loading">Loading every contract and its item lines…</div>`;
-    bindContractClose();
-    $("closeContractDrawer")?.focus();
-
-    try {
-        let rows = contractDrawerCache[key];
-        if (!rows) {
-            rows = await fetchAllContracts(id);
-            contractDrawerCache[key] = rows;
-        }
-        if (d.dataset.token !== token) return;
-        d.innerHTML = contractDrawerShell(p) + (rows.length
-            ? `<div class="drawer-top-meta">` +
-                `<div class="drawer-summary">${rows.length} contract${rows.length === 1 ? "" : "s"} · grouped by year</div>` +
-                `<p class="drawer-note">` +
-                  `<span class="price-tag tag-unit">Per-item est.</span> line-item estimate · ` +
-                  `<span class="price-tag tag-lot">Whole lot</span> full bundle budget (budgets, not amounts paid)` +
-                `</p>` +
-              `</div>` +
-              contractYearCards(rows)
-            : `<p class="cmp-empty">No contracts found.</p>`);
-        bindContractClose();
-    } catch {
-        if (d.dataset.token !== token) return;
-        d.innerHTML = contractDrawerShell(p) +
-            `<p class="cmp-empty">Could not load contracts. Please try again.</p>`;
-        bindContractClose();
-    }
-};
-
-
-// --- Data Fetching (Agencies & Items) ---
-const CMP_ICONS = {
-    plus: `<svg class="cmp-svg" xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>`,
-    check: `<svg class="cmp-svg" xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>`
-};
-
-async function loadAgencies() {
-    const params = filterParams(false);
-    clearSummary();
-
-    const res = await fetch("/api/pins?" + params);
-    if (!res.ok) throw new Error("bad response");
-    const data = await res.json();
-
-    render(data,
-        p => `<div class="pop">` +
-               `<h2>${esc(smartCase(p.entities))}</h2>` +
-               `<div class="addr">${esc(p.address)}</div>` +
-               `<dl>` +
-                 `<dt>Contracts</dt><dd>${p.contracts}</dd>` +
-                 `<dt>Total budget</dt><dd>${peso(p.total_budget)}</dd>` +
-               `</dl>` +
-               `<div class="pop-section-title">Recent contracts</div>` +
-               `<ul class="refs" id="refs-${p.id}"><li class="more">Loading contracts...</li></ul>` +
-               `<div class="pop-actions">` +
-                 `<button type="button" class="btn pop-btn contract-details-btn" id="all-${p.id}" data-id="${p.id}">` +
-                   `<span>View all agency contracts</span>` +
-                 `</button>` +
-               `</div>` +
-             `</div>`,
-        async (p, marker, popup) => {
-            const popupEl = (popup || marker.getPopup())?.getElement();
-            if (!popupEl) return;
-
-            const viewAll = popupEl.querySelector(`#all-${p.id}`);
-            if (viewAll && !viewAll.dataset.bound) {
-                viewAll.dataset.bound = "1";
-                viewAll.onclick = () => openContractDrawer(p);
-            }
-
-            const el = popupEl.querySelector(`#refs-${p.id}`);
-            if (!el) return;
-
-            const qs = filterParams(false).toString();
-            const cacheKey = `agency:${p.id}:${qs}`;
-            const renderRows = rows => {
-                el.innerHTML = rows.length
-                    ? rows.map(x =>
-                        refLine(
-                            x.bid_ref,
-                            peso(x.abc),
-                            esc(smartCase(x.title)),
-                            x.award_id,
-                            x.derived ? "From item lines" : "",
-                            x.awardee ? `Supplier: ${esc(smartCase(x.awardee))}` : ""
-                        )
-                    ).join("") +
-                    (p.contracts > rows.length
-                        ? `<li class="more">Showing ${rows.length} of ${p.contracts} contracts</li>`
-                        : "")
-                    : `<li class="more">No contracts to show.</li>`;
-            };
-
-            if (popupContractsCache[cacheKey]) {
-                renderRows(popupContractsCache[cacheKey]);
-                return;
-            }
-
-            if (activePopupAbort) activePopupAbort.abort();
-            const controller = new AbortController();
-            activePopupAbort = controller;
-
-            try {
-                const r = await fetch(`/api/pins/${p.id}/contracts?limit=10&${qs}`, {
-                    signal: controller.signal
-                });
-                if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                const rows = await r.json();
-                popupContractsCache[cacheKey] = rows;
-                renderRows(rows);
-                if (marker.isPopupOpen()) {
-                    centerPopupOnMap(marker, popup || marker.getPopup(), marker._targetZoom || map.getZoom());
-                }
-            } catch (error) {
-                if (error && error.name === "AbortError") return;
-                console.error("Could not load contracts for agency:", p.id, error);
-                el.innerHTML = `<li class="more">Could not load contracts. Please try again.</li>`;
-            }
-        },
-        p => `<li><button class="row" data-id="${p.id}"><span class="name">${esc(smartCase(p.entities))}</span>` +
-             `<span class="addr">${esc(p.address)}</span>` +
-             `<span class="meta"><b>${p.contracts}</b> contracts, ${peso(p.total_budget)}</span></button></li>`,
-        (a, b) => b.total_budget - a.total_budget
-    );
-
-    const n = data.features.length;
-    $("status").innerHTML = n
-        ? `<span class="status-kicker">Agency locations</span><strong>${n} location${n === 1 ? "" : "s"} found</strong><span class="status-sub">Click a pin to see its contracts.</span>`
-        : `<span class="status-kicker">Agency locations</span><strong>No matches</strong><span class="status-sub">Clear a filter or adjust the criteria.</span>`;
-}
-
-async function loadItems(itemQ) {
-    const params = filterParams(true);
-    params.set("min_budget", $("minInput").value);
-    params.set("max_budget", $("maxInput").value);
-
-    const res = await fetch(`/api/items/pins?q=${encodeURIComponent(itemQ)}&${params.toString()}`);
-    if (!res.ok) {
-        clearSummary();
-        $("status").textContent = "Type at least 2 characters to search items.";
-        return;
-    }
-    const data = await res.json();
-    renderSummary(data.summary);
-
-    render(data,
-        p => `<div class="pop">` +
-               `<h2>${esc(smartCase(p.entities))}</h2>` +
-               `<div class="addr">${esc(p.address)}</div>` +
-               `<dl>` +
-                 `<dt>Matching items</dt><dd>${p.n_items}${p.total_qty ? ` (${num(p.total_qty)} units)` : ""}</dd>` +
-                 itemPriceRows(p) +
-               `</dl>` +
-               `<div class="pop-section-title">Matching lines</div>` +
-               `<ul class="refs" id="refs-${p.id}"><li class="more">Loading items...</li></ul>` +
-               `<div class="pop-actions">` +
-                 `<button type="button" class="btn pop-btn contract-details-btn" id="all-${p.id}" data-id="${p.id}">` +
-                   `<span>View all agency contracts</span>` +
-                 `</button>` +
-                 `<button type="button" class="btn pop-btn cmpbtn" id="cmp-${p.id}" data-id="${p.id}">` +
-                   `${CMP_ICONS.plus}<span>Add to comparison</span>` +
-                 `</button>` +
-               `</div>` +
-               `<div class="pop-footnote">Per-item estimates use line budgets; whole-lot values cover the full bundle.</div>` +
-             `</div>`,
-        async (p, marker, popup) => {
-            const popupEl = (popup || marker.getPopup())?.getElement();
-            if (!popupEl) return;
-
-            const b = popupEl.querySelector(`#cmp-${p.id}`);
-            if (b && !b.dataset.bound) {
-                b.dataset.bound = "1";
-                b.onclick = () => addCompare(p);
-            }
-            const viewAll = popupEl.querySelector(`#all-${p.id}`);
-            if (viewAll && !viewAll.dataset.bound) {
-                viewAll.dataset.bound = "1";
-                viewAll.onclick = () => openContractDrawer(p);
-            }
-
-            const el = popupEl.querySelector(`#refs-${p.id}`);
-            if (!el) return;
-
-            const qs = filterParams(true).toString();
-            const cacheKey = `item:${itemQ}:${p.id}:${qs}`;
-            const renderLines = lines => {
-                el.innerHTML = lines.length
-                    ? lines.slice(0, 10).map(l => {
-                        const sub = itemSubLabel(l);
-                        const qty = l.quantity != null ? `${num(l.quantity)} ${esc(l.uom || "")}`.trim() : "";
-                        const titleText = [
-                            esc(smartCase(l.item)),
-                            sub ? esc(smartCase(sub)) : "",
-                            qty
-                        ].filter(Boolean).join(" · ");
-
-                        return refLine(
-                            l.bid_ref,
-                            popLinePrice(l),
-                            titleText,
-                            l.award_id,
-                            popLineType(l),
-                            l.awardee ? `Supplier: ${esc(smartCase(l.awardee))}` : ""
-                        );
-                    }).join("") +
-                    (lines.length > 10 ? `<li class="more">Showing 10 of ${lines.length} items</li>` : "")
-                    : `<li class="more">No items to show.</li>`;
-            };
-
-            if (popupContractsCache[cacheKey]) {
-                renderLines(popupContractsCache[cacheKey]);
-                return;
-            }
-
-            if (activePopupAbort) activePopupAbort.abort();
-            const controller = new AbortController();
-            activePopupAbort = controller;
-
-            try {
-                const r = await fetch(`/api/items/compare?q=${encodeURIComponent(itemQ)}&a=${p.id}&b=0&${qs}`, {
-                    signal: controller.signal
-                });
-                if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                const d = await r.json();
-                const lines = d ? d.a.lines : [];
-                popupContractsCache[cacheKey] = lines;
-                renderLines(lines);
-                if (marker.isPopupOpen()) {
-                    centerPopupOnMap(marker, popup || marker.getPopup(), marker._targetZoom || map.getZoom());
-                }
-            } catch (error) {
-                if (error && error.name === "AbortError") return;
-                el.innerHTML = `<li class="more">Could not load items.</li>`;
-            }
-        },
-        p => `<li draggable="true" data-id="${p.id}"><span class="drag-handle" title="Drag to a compare slot" aria-hidden="true">⠿</span>` +
-             `<button class="row" data-id="${p.id}"><span class="name">${esc(smartCase(p.entities))}</span>` +
-             `<span class="addr">${esc(p.address)}</span>` +
-             `<span class="meta"><b>${p.n_items}</b> item${p.n_items === 1 ? "" : "s"}</span>` +
-             itemPriceLines(p) + `</button>` +
-             `<button class="cmpbtn" data-id="${p.id}" title="Add to comparison">` +
-             `${CMP_ICONS.plus}<span>Compare</span></button></li>`,
-        (a, b) => {
-            const ka = a.n_comparable ? a.median_unit : Infinity;
-            const kb = b.n_comparable ? b.median_unit : Infinity;
-            return ka === kb
-                ? (a.lot_min ?? Infinity) - (b.lot_min ?? Infinity)
-                : ka - kb;
-        }
-    );
-
-    const n = data.features.length;
-    $("status").innerHTML = n
-        ? `<span class="status-kicker">Item matches</span><strong>${n} location${n === 1 ? "" : "s"} for “${esc(itemQ)}”</strong>` +
-          `<span class="status-sub">Click a pin to inspect items. Select two to compare.</span>` +
-          (data.truncated ? `<span class="status-warn">Results capped — try a more specific search.</span>` : "")
-        : `<span class="status-kicker">Item matches</span><strong>No purchases found</strong><span class="status-sub">Try a broader term such as “laptop” or “printer” or clear filters.</span>`;
-}
-
-async function refresh() {
-    saveFilterState();
-
-    const itemQ = $("item").value.trim();
-    const mode = itemQ ? "item:" + itemQ : "agency";
-    if (mode !== lastMode) {
-        fitNext = true;
-        lastMode = mode;
-        selected = []; // a new search starts a fresh comparison
-        trayCollapsed = true;
-    }
-
-    syncMapMode();
-
-    try {
-        await (itemQ ? loadItems(itemQ) : loadAgencies());
-        drawTray();
-    } catch (err) {
-        console.error("Refresh failed:", err);
-        clearSummary();
-        $("status").textContent = "Could not reach the server. Check that it is running.";
-        drawTray();
-    }
-}
-
-const later = () => { clearTimeout(timer); timer = setTimeout(refresh, 350); };
-
-
-// --- Filters Handling ---
-let FILTERS = null;
-const SEL = {region: "f-region", province: "f-province", city: "f-city", category: "f-category", status: "f-status"};
-
-function filterParams(forItems) {
-    const p = new URLSearchParams();
-    for (const [k, id] of Object.entries(SEL)) {
-        const v = $(id).value;
-        if (v) p.set(k, v);
-    }
-    const a = $("q").value.trim();
-    if (a) {
-        if (FILTERS && FILTERS.agencies.some(x => x.name === a)) p.set("agency", a);
-        else if (!forItems) p.set("q", a);
-    }
-
-    const minB = $("minInput").value;
-    const maxB = $("maxInput").value;
-
-    if (minB && Number(minB) > 1000) {
-        p.set("min_budget", minB);
-    }
-    if (maxB && Number(maxB) < 10000000) {
-        p.set("max_budget", maxB);
-    }
-
-    return p;
-}
-
-function fillFilters() {
-    const F = FILTERS, r = $("f-region").value, pr = $("f-province").value, c = $("f-city").value;
-    const valOf = x => (x && typeof x === "object") ? x.name : x;
-    const opts = (list, label) => `<option value="">${label}</option>` +
-        (list || []).map(x => {
-            const v = valOf(x);
-            return v != null ? `<option value="${esc(v)}">${esc(v)}</option>` : "";
-        }).join("");
-
-    const keep = (id, html) => {
-        const s = $(id), v = s.value;
-        s.innerHTML = html;
-        if ([...s.options].some(o => o.value === v)) s.value = v;
-        else s.value = "";
-    };
-
-    const sortedCategories = [...(F.categories || [])].sort((a, b) =>
-        String(valOf(a) ?? "").localeCompare(String(valOf(b) ?? ""), undefined, { sensitivity: "base" })
-    );
-
-    keep("f-region", opts(F.regions, "All Regions"));
-    keep("f-province", opts((F.provinces || []).filter(x => !r || x.region === r), "All Provinces"));
-    keep("f-city", opts((F.cities || []).filter(x => (!r || x.region === r) && (!pr || x.province === pr)), "All Cities"));
-    keep("f-category", opts(sortedCategories, "All Categories"));
-    keep("f-status", opts(F.statuses, "All Statuses"));
-
-    $("agencylist").innerHTML = (F.agencies || [])
-        .filter(x => (!r || x.region === r) && (!pr || x.province === pr) && (!c || x.city === c))
-        .map(x => `<option value="${esc(valOf(x))}"></option>`).join("");
-
-    if (typeof syncCustomSelect === "function") {
-        Object.values(SEL).forEach(id => {
-            if ($(id)) syncCustomSelect($(id));
-        });
-    }
-    if (typeof renderAgencyMenu === "function") {
-        renderAgencyMenu(false);
-    }
-}
-
-function countFilters() {
-    let priceActive = 0;
-    if (Number($("minInput").value) > 1000 || Number($("maxInput").value) < 10000000) {
-        priceActive = 1;
-    }
-
-    const n = Object.values(SEL).filter(id => $(id).value).length + ($("q").value.trim() ? 1 : 0) + priceActive;
-    $("fcount").textContent = n ? `(${n} active)` : "";
-}
-
-// Event Listeners for Filters
-Object.values(SEL).forEach(id => $(id).addEventListener("change", () => { fillFilters(); countFilters(); later(); }));
-["q"].forEach(id => $(id).addEventListener("input", () => { countFilters(); later(); }));
-$("clearF").onclick = () => {
-    Object.values(SEL).forEach(id => { $(id).value = ""; });
-    $("q").value = "";
-    $("item").value = "";
-    syncClearSearch();
-    try { sessionStorage.removeItem(FILTER_STORAGE_KEY); } catch (e) {}
-
-    // Reset price range
-    $("minInput").value = "1000"; $("maxInput").value = "10000000";
-    $("minb").value = "1000"; $("maxb").value = "10000000";
-    updatePriceRange("min");
-
-    if (FILTERS) fillFilters();
-    countFilters();
-    later();
-};
-if ($("applyF")) $("applyF").addEventListener("click", refresh);
-
-// Typeahead for Items
-let sugTimer = null;
-
-function syncClearSearch() {
-    const btn = $("clear-search");
-    if (btn) btn.hidden = !$("item").value;
-}
-syncClearSearch();
-
-$("clear-search").addEventListener("click", () => {
-    $("item").value = "";
-    syncClearSearch();
-    later();
-    $("item").focus();
-});
-
-$("item").addEventListener("input", () => {
-    syncClearSearch();
-    clearTimeout(sugTimer);
-    later();
-    const v = $("item").value.trim();
-    if (v.length < 2) return;
-    sugTimer = setTimeout(async () => {
-        try {
-            const r = await fetch("/api/items/suggest?q=" + encodeURIComponent(v));
-            if (r.ok) $("itemlist").innerHTML = (await r.json()).map(x => `<option value="${esc(x)}">`).join("");
-        } catch {}
-    }, 200);
-});
-
-$("summary").addEventListener("click", e => {
-    const tab = e.target.closest(".seg-tab[data-tab]");
-    if (tab && !tab.disabled) {
-        summaryTab = tab.dataset.tab;
-        if ($("summary")._lastSummary) renderSummary($("summary")._lastSummary);
-        return;
-    }
-    const target = e.target.closest("[data-id]");
-    if (target) focusLoc(+target.dataset.id);
-});
-
-$("list").addEventListener("click", e => {
-    const c = e.target.closest(".cmpbtn");
-    if (c) return addCompare(props[c.dataset.id]);
-    const r = e.target.closest(".row");
-    if (r) focusLoc(+r.dataset.id);
-});
-
-
-// --- Drag a result card into the comparison dock ---
-const DRAG_TYPE = "application/x-procurement-location";
-
-const readDragId = e => {
-    const dt = e.dataTransfer;
-    if (!dt) return null;
-    const raw = dt.getData(DRAG_TYPE) || dt.getData("text/plain");
-    return raw ? Number(raw) : null;
-};
-
-$("list").addEventListener("dragstart", e => {
-    const li = e.target.closest("li[data-id]");
-    if (!li) return;
-    e.dataTransfer.effectAllowed = "copy";
-    e.dataTransfer.setData("text/plain", li.dataset.id);
-    e.dataTransfer.setData(DRAG_TYPE, li.dataset.id);
-    li.classList.add("dragging");
-});
-
-$("list").addEventListener("dragend", e => {
-    const li = e.target.closest("li[data-id]");
-    if (li) li.classList.remove("dragging");
-    trayEl.classList.remove("drag-over");
-    document.querySelectorAll(".tray-slot").forEach(s => s.classList.remove("drop-target"));
-});
-
-const trayEl = $("tray");
-trayEl.addEventListener("dragover", e => {
-    if (trayCollapsed) {
-        trayCollapsed = false;
-        drawTray();
-        return;
-    }
-    if (e.target.closest(".tray-slot")) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "copy";
-    trayEl.classList.add("drag-over");
-});
-
-trayEl.addEventListener("drop", e => {
-    if (e.target.closest(".tray-slot")) return;
-    e.preventDefault();
-    trayEl.classList.remove("drag-over");
-    const id = readDragId(e);
-    if (id == null || !props[id]) return;
-    setCompareSlot(selected.length < 2 ? selected.length : 1, props[id]);
-});
-
-
-// --- Location Comparison Logic ---
-function addCompare(p) {
-    if (!p) return;
-    const i = selected.findIndex(s => s.id === p.id);
-    if (i >= 0) {
-        selected.splice(i, 1);
-    } else {
-        selected.push({ id: p.id, entities: p.entities });
-        if (selected.length > 2) selected.shift();
-        trayCollapsed = false;
-    }
-    drawTray();
-    markCompare();
-}
-
-function markCompare() {
-    document.querySelectorAll(".cmpbtn[data-id]").forEach(b => {
-        const on = selected.some(s => String(s.id) === b.dataset.id);
-        const idle = b.classList.contains("pop-btn") ? "Add to comparison" : "Compare";
-        b.classList.toggle("on", on);
-        b.innerHTML = `${on ? CMP_ICONS.check : CMP_ICONS.plus}<span>${on ? "Added" : idle}</span>`;
-        b.title = on ? "Remove from comparison" : "Add to comparison";
-    });
-}
-
-const topLocation = (exclude = []) =>
-    Object.values(props).find(p => !exclude.includes(p.id)) || null;
-
-function setCompareSlot(index, p) {
-    if (!p || selected.some(s => s.id === p.id)) return;
-    const next = selected.slice(0, index);
-    while (next.length < index) {
-        const filler = topLocation(next.map(s => s.id).concat(p.id));
-        if (!filler) return;
-        next.push({ id: filler.id, entities: filler.entities });
-    }
-    next[index] = { id: p.id, entities: p.entities };
-    selected = next.slice(0, 2);
-    trayCollapsed = false;
-    drawTray();
-    markCompare();
-}
-
-function drawTray() {
-    const t = $("tray");
-    if (!t) return;
-    if (!$("item").value.trim()) {
-        t.style.display = "none";
-        t.classList.remove("is-collapsed");
-        t.innerHTML = "";
-        return;
-    }
-    t.style.display = "block";
-    t.classList.toggle("is-collapsed", trayCollapsed);
-
-    const slot = i => {
-        const s = selected[i];
-        return `<button type="button" class="tray-slot ${s ? "filled" : ""}" data-slot="${i}" ` +
-               `title="${s ? "Click to remove, or drag another result to replace" : "Drag a result here"}">` +
-               `<span class="slot-letter">${i === 0 ? "A" : "B"}</span>` +
-               `<span class="slot-copy">${s ? `<b>${esc(smartCase(s.entities))}</b><small>Click to remove</small>` : `<b>Add a location</b><small>Drag here</small>`}</span>` +
-               `<span class="slot-action" aria-hidden="true">${s ? "×" : "+"}</span></button>`;
-    };
-
-    t.innerHTML =
-        `<div class="tray-head" id="trayHead">` +
-          `<div class="tray-head-main">` +
-            `<span class="tray-title">Compare prices</span>` +
-            `<span class="tray-count">${selected.length}/2 selected</span>` +
-          `</div>` +
-          `<div class="tray-actions">` +
-            `<button type="button" class="tray-clear" id="clrCmp" title="Clear selected locations" ${selected.length ? "" : "hidden"}>Clear</button>` +
-            `<button type="button" class="tray-toggle" id="toggleTray" ` +
-              `title="${trayCollapsed ? "Expand comparison tray" : "Collapse comparison tray"}" ` +
-              `aria-label="${trayCollapsed ? "Expand comparison tray" : "Collapse comparison tray"}" ` +
-              `aria-expanded="${!trayCollapsed}">` +
-              `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" ` +
-                   `fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
-                `<polyline points="6 9 12 15 18 9"></polyline>` +
-              `</svg>` +
-            `</button>` +
-          `</div>` +
-        `</div>` +
-        `<div class="tray-body" ${trayCollapsed ? "hidden" : ""}>` +
-          `<div class="tray-slots">${slot(0)}${slot(1)}</div>` +
-          `<button class="btn tray-go" id="goCmp" ${selected.length < 2 ? "disabled" : ""}>Compare selected</button>` +
-          `<div class="tray-tip">Drag a result into A or B, or use the compare buttons.</div>` +
-        `</div>`;
-
-    $("trayHead").onclick = e => {
-        if (e.target.closest("#clrCmp")) return;
-        trayCollapsed = !trayCollapsed;
-        drawTray();
-    };
-
-    $("clrCmp").onclick = e => {
-        e.stopPropagation();
-        selected = [];
-        drawTray();
-        markCompare();
-    };
-
-    $("goCmp").onclick = showCompare;
-
-    t.querySelectorAll(".tray-slot").forEach(btn => {
-        btn.addEventListener("click", () => {
-            const idx = Number(btn.dataset.slot);
-            if (selected[idx]) {
-                selected.splice(idx, 1);
-                drawTray();
-                markCompare();
-            }
-        });
-
-        btn.addEventListener("dragover", e => {
-            e.preventDefault();
-            e.dataTransfer.dropEffect = "copy";
-            btn.classList.add("drop-target");
-        });
-
-        btn.addEventListener("dragleave", () => btn.classList.remove("drop-target"));
-
-        btn.addEventListener("drop", e => {
-            e.preventDefault();
-            btn.classList.remove("drop-target");
-            const id = readDragId(e);
-            if (id != null && props[id]) setCompareSlot(Number(btn.dataset.slot), props[id]);
-        });
-    });
-}
-
-async function showCompare() {
-    const itemQ = $("item").value.trim();
-    if (selected.length < 2 || !itemQ) return;
-
-    const res = await fetch(`/api/items/compare?q=${encodeURIComponent(itemQ)}&a=${selected[0].id}&b=${selected[1].id}&${filterParams(true)}`);
-    if (!res.ok) return;
-
-    const d = await res.json(), A = d.a, B = d.b;
-    const lo = (x, y) => (x != null && y != null && x < y) ? "cmp-cheaper" : "";
-
-    const renderStats = (X, Y) => {
-        let rows = `<div class="stat-row"><span>Items found</span> <b>${num(X.n_items)}</b></div>`;
-        if (X.n_comparable) {
-            rows += `<div class="stat-row"><span>Lowest /item (est.)</span> <b class="${lo(X.min_unit, Y.min_unit)}">${peso(X.min_unit)}</b></div>` +
-                    `<div class="stat-row"><span>Median /item (est.)</span> <b class="${lo(X.median_unit, Y.median_unit)}">${peso(X.median_unit)}</b></div>` +
-                    `<div class="stat-row"><span>Highest /item (est.)</span> <b class="${lo(X.max_unit, Y.max_unit)}">${peso(X.max_unit)}</b></div>`;
-            if (X.n_lots) {
-                rows += `<div class="stat-row stat-alt"><span>Lot totals</span> <b>${lotRange(X)}</b></div>`;
-            }
-        } else if (X.n_lots) {
-            rows += `<div class="stat-row"><span>Lowest lot</span> <b class="${lo(X.lot_min, Y.lot_min)}">${peso(X.lot_min)}</b></div>` +
-                    `<div class="stat-row"><span>Median lot</span> <b class="${lo(X.lot_median, Y.lot_median)}">${peso(X.lot_median)}</b></div>` +
-                    `<div class="stat-row"><span>Highest lot</span> <b class="${lo(X.lot_max, Y.lot_max)}">${peso(X.lot_max)}</b></div>` +
-                    `<div class="stat-note">Whole-lot budgets — not comparable per item.</div>`;
-        } else {
-            rows += `<div class="stat-note">No budget values available.</div>`;
-        }
-        return rows;
-    };
-
-    const renderLines = X => X.lines.length
-        ? `<div class="cmp-entries">` +
-            X.lines.slice(0, 10).map(l => {
-            const pub = formatDate(c.published);
-            const meta = pub ? `Published ${esc(pub)}` : "";
-                const headlinePrice = l.comparable
-                    ? peso(l.unit_budget)
-                    : (l.item_budget != null ? peso(l.item_budget) : "n/a");
-
-                return `<article class="drawer-contract cmp-entry">
-                          <div class="dc-head">
-                            <div>${refBadge(l.bid_ref, l.award_id)}</div>
-                            <div class="dc-budget">${headlinePrice}</div>
-                          </div>
-                          <div class="dc-meta">
-                            ${supplierLine(smartCase(l.awardee))}
-                            ${meta ? `<div class="detail-meta">${meta}</div>` : ""}
-                          </div>
-                          <div class="cmp-table-wrap contract-table-wrap">
-                            <table>
-                              <colgroup>
-                                <col class="col-item">
-                                <col class="col-qty">
-                                <col class="col-budget">
-                              </colgroup>
-                              <thead>
-                                <tr>
-                                  <th>Item Details</th>
-                                  <th class="num">Qty</th>
-                                  <th class="num">Indicative budget</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                <tr>
-                                  <td class="item-cell">
-                                    <div class="cmp-item-title">${esc(smartCase(l.item || l.item_name || "Item line"))}</div>
-                                    ${itemSubLabel(l) ? `<div class="cmp-line-meta">${esc(smartCase(itemSubLabel(l)))}</div>` : ""}
-                                  </td>
-                                  <td class="num qty-cell">${num(l.quantity)} ${esc(l.uom || "")}</td>
-                                  <td class="num price-cell">${drawerLinePrice(l)}</td>
-                                </tr>
-                              </tbody>
-                            </table>
-                          </div>
-                        </article>`;
-            }).join("") +
-          `</div>`
-        : `<p class="cmp-empty">No matching contract line items found.</p>`;
-
-    const renderCard = (slotLetter, X, Y, fallback) => `
-        <div class="cmp-card">
-            <div class="cmp-card-head">
-                <span class="cmp-slot-pill">${slotLetter}</span>
-                <div class="cmp-card-title-wrap">
-                    <h3>${esc(smartCase(X.entities.join("; ")) || fallback)}</h3>
-                    <p class="cmp-address">${esc(X.address || "No address listed")}</p>
-                </div>
-            </div>
-            <div class="cmp-stats">
-                ${renderStats(X, Y)}
-            </div>
-            <h4 class="cmp-section-title">Recent Contract Entries</h4>
-            ${renderLines(X)}
-        </div>`;
-
-    const c = $("cmp");
-    closeContractDrawer();
-    c.hidden = false;
-    c.innerHTML = `
-        <div class="cmp-header">
-            <div class="cmp-header-main">
-                <h2>Price Benchmark Comparison</h2>
-                <p class="cmp-subtitle">For: “${esc(smartCase(itemQ))}”</p>
-            </div>
-            <button type="button" class="btn ghost close-cmp" id="closeCmp">Close</button>
-        </div>
-
-        <div class="drawer-top-meta">
-            <p class="drawer-note">
-                <span class="price-tag tag-unit">Per-item est.</span> line-item estimate ·
-                <span class="price-tag tag-lot">Whole lot</span> full bundle budget (budgets, not amounts paid)
-            </p>
-        </div>
-
-        <div class="cmp-grid">
-            ${renderCard("A", A, B, "Location A")}
-            ${renderCard("B", B, A, "Location B")}
-        </div>
+const MapLayerControl = L.Control.extend({
+  options: { position: "topleft" },
+  onAdd() {
+    const container = L.DomUtil.create("div", "leaflet-bar leaflet-control leaflet-layer-bar");
+    layerControlEl = container;
+
+    const btn = L.DomUtil.create("a", "leaflet-layer-toggle", container);
+    btn.href = "#";
+    btn.title = "Switch map layer";
+    btn.setAttribute("role", "button");
+    btn.setAttribute("aria-label", "Switch map layer");
+    btn.setAttribute("aria-haspopup", "true");
+    btn.setAttribute("aria-expanded", "false");
+    btn.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>`;
+
+    const menu = L.DomUtil.create("div", "map-layer-menu", container);
+    menu.hidden = true;
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", "Map view");
+    menu.innerHTML = `
+      <div class="px-2 pt-1 pb-1.5 text-[10px] font-medium uppercase tracking-wider text-slate-400">Map View</div>
+      ${Object.entries(BASEMAPS).map(([key, cfg]) => `
+        <button type="button" role="menuitemradio" aria-checked="${key === activeBasemap}" data-basemap="${key}"
+          class="map-layer-opt ${key === activeBasemap ? "is-active" : ""}">
+          <span class="min-w-0">
+            <span class="block leading-tight">${esc(cfg.label)}</span>
+            <span class="block text-[10px] font-normal text-slate-400 leading-tight">${esc(cfg.subtitle)}</span>
+          </span>
+        </button>
+      `).join("")}
     `;
 
-    $("closeCmp").focus();
-    $("closeCmp").onclick = () => { c.hidden = true; };
+    L.DomEvent.disableClickPropagation(container);
+    L.DomEvent.disableScrollPropagation(container);
+
+    L.DomEvent.on(btn, "click", e => {
+      L.DomEvent.preventDefault(e);
+      L.DomEvent.stopPropagation(e);
+      const nextOpen = menu.hidden;
+      menu.hidden = !nextOpen;
+      container.classList.toggle("is-open", nextOpen);
+      document.body?.classList?.toggle("has-layer-menu-open", nextOpen);
+      btn.setAttribute("aria-expanded", String(nextOpen));
+      if (nextOpen) {
+        const legend = $("legendCard");
+        if (legend) {
+          legend.classList.remove("is-open");
+          legend.setAttribute("aria-expanded", "false");
+        }
+      }
+    });
+
+    menu.querySelectorAll(".map-layer-opt").forEach(opt => {
+      L.DomEvent.on(opt, "click", e => {
+        L.DomEvent.preventDefault(e);
+        L.DomEvent.stopPropagation(e);
+        setBasemap(opt.dataset.basemap, true);
+        closeLayerMenu();
+      });
+    });
+
+    return container;
+  }
+});
+new MapLayerControl().addTo(map);
+requestAnimationFrame(syncMapControlOffset);
+
+const markersLayer = L.layerGroup().addTo(map);
+
+function createMarkerIcon(tone = "default", isActive = false, locId = "") {
+  const cls = isActive ? "is-active" : `tone-${tone}`;
+  return L.divIcon({
+    className: "map-node-wrap",
+    iconSize: [28, 28],
+    iconAnchor: [14, 14],
+    popupAnchor: [0, -10],
+    html: `<span class="map-node ${cls}" data-pin-loc-id="${esc(locId)}" title="Click to view · Drag to Compare"></span>`
+  });
 }
 
-document.addEventListener("keydown", e => {
-    if (e.key !== "Escape") return;
-    closeHelpModal();
-    $("cmp").hidden = true;
-    closeContractDrawer();
+function createRegionClusterIcon(regionName, count, isItemMode) {
+  const unitLabel = isItemMode ? "matching location" : "procuring location";
+  return L.divIcon({
+    className: "region-cluster-wrap",
+    iconSize: [0, 0],
+    iconAnchor: [0, 0],
+    html: `<button type="button" class="region-cluster-btn" title="Zoom into ${esc(regionName)} (${num(count)} ${unitLabel}${count === 1 ? "" : "s"})" aria-label="Zoom to ${esc(regionName)}, ${num(count)} locations">
+      <span class="region-cluster-name">${esc(regionName)}</span>
+      <span class="region-cluster-sep" aria-hidden="true">·</span>
+      <span class="region-cluster-count">${num(count)}</span>
+    </button>`
+  });
+}
+
+function centerPopupOnMap(marker, popup, zoom = map.getZoom()) {
+  const popHeight = popup?.getElement()?.offsetHeight || 310;
+  const mapHeight = map.getSize().y;
+  const idealOffset = Math.max(0, Math.round(popHeight / 2 + 24));
+  const maxSafeOffset = Math.max(0, Math.round(mapHeight / 2 - 36));
+  const yOffset = Math.min(idealOffset, maxSafeOffset);
+
+  const targetPt = map.project(marker.getLatLng(), zoom).subtract([0, yOffset]);
+  const targetLl = map.unproject(targetPt, zoom);
+
+  map.stop();
+  if (reduceMotion) {
+    map.setView(targetLl, zoom);
+  } else if (zoom !== map.getZoom()) {
+    map.flyTo(targetLl, zoom, { duration: 0.5 });
+  } else {
+    map.panTo(targetLl, { animate: true, duration: 0.4 });
+  }
+}
+
+function focusLocation(id) {
+  if (window.innerWidth < 1024 && typeof window.scrollTo === "function") {
+    window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
+  }
+  const locId = Number(id);
+  const marker = markersById[locId];
+  const targetZoom = Math.max(map.getZoom(), 14);
+
+  if (marker) {
+    if (marker.isPopupOpen()) {
+      marker._targetZoom = targetZoom;
+      centerPopupOnMap(marker, marker.getPopup(), targetZoom);
+      return;
+    }
+    marker._pendingZoom = targetZoom;
+    marker.openPopup();
+    return;
+  }
+
+  // If currently in region-cluster view, fly into the feature so zoomend mounts individual pins
+  const feat = featureById[locId];
+  if (!feat) return;
+  const [lon, lat] = feat.geometry?.coordinates || [];
+  if (lat == null || lon == null) return;
+
+  pendingFocusId = locId;
+  state.activeLocationId = locId;
+  if (reduceMotion) {
+    map.setView([lat, lon], targetZoom);
+  } else {
+    map.flyTo([lat, lon], targetZoom, { duration: 0.55 });
+  }
+}
+
+function shouldShowRegionClusters() {
+  return map.getZoom() <= REGION_CLUSTER_MAX_ZOOM;
+}
+
+function resolveNonOverlappingClusterPoints(clusterList) {
+  if (!clusterList.length || typeof map.latLngToLayerPoint !== "function") return clusterList;
+  const placed = [];
+  const sorted = [...clusterList].sort((a, b) => b.lat - a.lat || a.lon - b.lon);
+
+  sorted.forEach(item => {
+    const pt = map.latLngToLayerPoint([item.lat, item.lon]);
+    const estWidth = Math.max(66, item.regName.length * 6.5 + 32);
+    const estHeight = 26;
+    let x = pt.x;
+    let y = pt.y;
+
+    for (let iter = 0; iter < 16; iter++) {
+      let moved = false;
+      for (const other of placed) {
+        const dx = x - other.x;
+        const dy = y - other.y;
+        const minW = (estWidth + other.w) / 2 + 4;
+        const minH = (estHeight + other.h) / 2 + 3;
+        if (Math.abs(dx) < minW && Math.abs(dy) < minH) {
+          const overlapY = minH - Math.abs(dy);
+          const overlapX = minW - Math.abs(dx);
+          if (overlapY <= overlapX) {
+            y += (dy >= 0 ? 1 : -1) * (overlapY + 1);
+          } else {
+            x += (dx >= 0 ? 1 : -1) * (overlapX + 2);
+          }
+          moved = true;
+        }
+      }
+      if (!moved) break;
+    }
+
+    const adjusted = map.layerPointToLatLng([x, y]);
+    placed.push({ ...item, x, y, w: estWidth, h: estHeight, displayLat: adjusted.lat, displayLon: adjusted.lng });
+  });
+
+  return placed;
+}
+
+function renderMapMarkers() {
+  markersLayer.clearLayers();
+  markersById = {};
+  isClusterMode = shouldShowRegionClusters();
+
+  syncModeAndLegend(lastIsItemMode, lastItemQuery);
+
+  if (!lastFeatures.length) return;
+
+  if (isClusterMode) {
+    const groups = new Map();
+    lastFeatures.forEach(f => {
+      const p = f.properties;
+      const [lon, lat] = f.geometry?.coordinates || [];
+      if (lat == null || lon == null) return;
+      const reg = getLocationRegion(p);
+      if (!groups.has(reg)) groups.set(reg, []);
+      groups.get(reg).push({ f, p, lat, lon });
+    });
+
+    const clusters = [];
+    groups.forEach((entries, regName) => {
+      let sumLat = 0;
+      let sumLon = 0;
+      const latLngs = [];
+
+      entries.forEach(({ lat, lon }) => {
+        sumLat += lat;
+        sumLon += lon;
+        latLngs.push([lat, lon]);
+      });
+
+      clusters.push({
+        regName,
+        count: entries.length,
+        lat: sumLat / entries.length,
+        lon: sumLon / entries.length,
+        latLngs
+      });
+    });
+
+    const positioned = resolveNonOverlappingClusterPoints(clusters);
+    positioned.forEach(cl => {
+      const displayLat = cl.displayLat ?? cl.lat;
+      const displayLon = cl.displayLon ?? cl.lon;
+      const clusterMarker = L.marker([displayLat, displayLon], {
+        icon: createRegionClusterIcon(cl.regName, cl.count, lastIsItemMode),
+        zIndexOffset: 250
+      });
+
+      clusterMarker.on("click", () => {
+        const regBounds = L.latLngBounds(cl.latLngs).pad(0.15);
+        const fitZoom = Math.max(10, Math.min(13, map.getBoundsZoom(regBounds)));
+        if (reduceMotion) {
+          map.setView(regBounds.getCenter(), fitZoom);
+        } else {
+          map.flyTo(regBounds.getCenter(), fitZoom, { duration: 0.6 });
+        }
+      });
+
+      clusterMarker.addTo(markersLayer);
+    });
+    return;
+  }
+
+  // Individual agency pins view
+  let globalMin = Infinity;
+  let globalMax = -Infinity;
+  if (lastIsItemMode) {
+    lastFeatures.forEach(f => {
+      const p = f.properties;
+      if (p.min_unit != null && p.min_unit > 0 && p.min_unit < globalMin) globalMin = p.min_unit;
+      if (p.max_unit != null && p.max_unit > 0 && p.max_unit > globalMax) globalMax = p.max_unit;
+    });
+  }
+
+  const getTone = p => {
+    if (lastIsItemMode && globalMin !== Infinity && globalMax !== -Infinity && globalMin !== globalMax) {
+      if (p.min_unit != null && p.min_unit === globalMin) return "low";
+      if (p.max_unit != null && p.max_unit === globalMax) return "high";
+    }
+    return "default";
+  };
+
+  lastFeatures.forEach(f => {
+    const p = f.properties;
+    const [lon, lat] = f.geometry?.coordinates || [];
+    if (lat == null || lon == null) return;
+
+    const tone = getTone(p);
+    const isActive = state.activeLocationId === p.id;
+    const zOff = isActive ? 1000 : (tone !== "default" ? 500 : 0);
+
+    const marker = L.marker([lat, lon], {
+      icon: createMarkerIcon(tone, isActive, p.id),
+      zIndexOffset: zOff,
+      riseOnHover: true
+    });
+
+    marker.bindPopup(
+      () => (lastIsItemMode ? buildItemPopupHTML(p) : buildAgencyPopupHTML(p)),
+      { minWidth: 280, maxWidth: 360, autoPan: false }
+    );
+
+    marker.on("click", () => {
+      if (suppressNextPinClick) {
+        suppressNextPinClick = false;
+        return;
+      }
+      if (!marker.isPopupOpen()) {
+        marker.openPopup();
+      }
+    });
+
+    marker.on("popupopen", e => {
+      state.activeLocationId = p.id;
+      marker.setIcon(createMarkerIcon(tone, true, p.id));
+      marker.setZIndexOffset(1000);
+
+      const targetZoom = marker._pendingZoom || map.getZoom();
+      marker._pendingZoom = null;
+      marker._targetZoom = targetZoom;
+
+      if (lastIsItemMode) {
+        loadItemPopupLines(p, marker, e.popup, lastItemQuery);
+      } else {
+        loadAgencyPopupLines(p, marker, e.popup);
+      }
+      centerPopupOnMap(marker, e.popup, targetZoom);
+    });
+
+    marker.on("popupclose", () => {
+      if (state.activeLocationId === p.id) state.activeLocationId = null;
+      marker.setIcon(createMarkerIcon(tone, false, p.id));
+      marker.setZIndexOffset(tone !== "default" ? 500 : 0);
+    });
+
+    marker.addTo(markersLayer);
+    markersById[p.id] = marker;
+  });
+
+  if (pendingFocusId != null && markersById[pendingFocusId]) {
+    const targetId = pendingFocusId;
+    pendingFocusId = null;
+    markersById[targetId].openPopup();
+  }
+}
+
+map.on("zoomend", () => {
+  const nextCluster = shouldShowRegionClusters();
+  if (nextCluster) {
+    map.closePopup();
+  }
+  if (nextCluster !== isClusterMode || nextCluster) {
+    renderMapMarkers();
+  }
 });
 
-const FILTER_STORAGE_KEY = "procurement-filters-v1";
+// =========================================================================
+// 4. Recent Searches, Filter Controls, UNSPSC Dropdown & Budget Slider
+// =========================================================================
+function loadRecentSearches() {
+  try {
+    const raw = localStorage.getItem(RECENT_SEARCH_STORAGE_KEY);
+    if (!raw) return [...DEFAULT_RECENT_SEARCHES];
+    const arr = JSON.parse(raw);
+    const clean = Array.isArray(arr) ? arr.filter(x => typeof x === "string" && x.trim().length >= 2) : [];
+    return clean.length ? clean : [...DEFAULT_RECENT_SEARCHES];
+  } catch {
+    return [...DEFAULT_RECENT_SEARCHES];
+  }
+}
+
+function recordRecentSearch(rawSearch) {
+  const terms = String(rawSearch || "")
+    .split(",")
+    .map(t => t.trim())
+    .filter(t => t.length >= 2);
+  if (!terms.length) return;
+
+  const existing = loadRecentSearches();
+  let updated = [...existing];
+  for (let i = terms.length - 1; i >= 0; i--) {
+    const term = terms[i];
+    const lower = term.toLowerCase();
+    updated = [term, ...updated.filter(x => x.toLowerCase() !== lower)];
+  }
+  updated = updated.slice(0, MAX_RECENT_CHIPS);
+  try {
+    localStorage.setItem(RECENT_SEARCH_STORAGE_KEY, JSON.stringify(updated));
+  } catch {}
+  renderQuickChips();
+}
+
+function renderQuickChips() {
+  const listEl = $("quickChipsList");
+  const labelEl = $("quickChipsLabel");
+  if (!listEl || !labelEl) return;
+
+  labelEl.textContent = "Recent:";
+  const recent = loadRecentSearches();
+
+  listEl.innerHTML = recent.map(term => {
+    const display = term.length > MAX_CHIP_TERM_LEN
+      ? term.slice(0, MAX_CHIP_TERM_LEN - 1) + "…"
+      : term;
+    const isMono = /^\d+$/.test(term);
+    return `<button type="button" data-chip="${esc(term)}" title="${esc(term)}"
+      class="quick-chip glass-panel text-[11px] ${isMono ? "font-mono" : "font-medium"} px-2.5 py-0.5 rounded-full text-slate-700 dark:text-slate-200 hover:border-blue-500 hover:text-blue-600 dark:hover:text-blue-400 transition shrink-0">${esc(display)}</button>`;
+  }).join("");
+
+  listEl.querySelectorAll(".quick-chip").forEach(chip => {
+    chip.addEventListener("click", e => {
+      if (listEl._suppressChipClick) {
+        e.preventDefault();
+        return;
+      }
+      const clickedVal = chip.dataset.chip || "";
+      const isAlreadyActive = state.search.trim().toLowerCase() === clickedVal.toLowerCase();
+      const nextVal = isAlreadyActive ? "" : clickedVal;
+      state.search = nextVal;
+      setVal("omniSearch", nextVal);
+      setHidden("clearSearchBtn", !nextVal);
+      syncQuickChips();
+      closeSuggestions();
+      clearTimeout(commitTimer);
+      clearTimeout(refreshTimer);
+      refresh(true);
+    });
+  });
+
+  syncQuickChips();
+  requestAnimationFrame(() => {
+    syncQuickChipsFade();
+    syncMapControlOffset();
+  });
+}
+
+function syncQuickChipsFade() {
+  const listEl = $("quickChipsList");
+  if (!listEl) return;
+  const maxScroll = Math.max(0, (listEl.scrollWidth || 0) - (listEl.clientWidth || 0));
+  const left = listEl.scrollLeft || 0;
+  listEl.classList.toggle("can-scroll-left", maxScroll > 2 && left > 4);
+  listEl.classList.toggle("can-scroll-right", maxScroll > 2 && left < maxScroll - 4);
+}
+
+(() => {
+  const listEl = $("quickChipsList");
+  if (!listEl) return;
+
+  listEl.addEventListener("wheel", e => {
+    if ((listEl.scrollWidth || 0) <= (listEl.clientWidth || 0)) return;
+    const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+    if (!delta) return;
+    e.preventDefault();
+    listEl.scrollLeft += delta;
+    syncQuickChipsFade();
+  }, { passive: false });
+
+  listEl.addEventListener("scroll", syncQuickChipsFade, { passive: true });
+
+  let dragStartX = 0;
+  let dragStartScroll = 0;
+  let dragging = false;
+  let moved = false;
+
+  listEl.addEventListener("pointerdown", e => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    if ((listEl.scrollWidth || 0) <= (listEl.clientWidth || 0)) return;
+    dragging = true;
+    moved = false;
+    dragStartX = e.clientX;
+    dragStartScroll = listEl.scrollLeft || 0;
+  });
+
+  window.addEventListener("pointermove", e => {
+    if (!dragging) return;
+    const dx = e.clientX - dragStartX;
+    if (Math.abs(dx) >= 6) {
+      moved = true;
+      listEl.classList.add("is-dragging");
+    }
+    if (moved) {
+      listEl.scrollLeft = dragStartScroll - dx;
+      syncQuickChipsFade();
+    }
+  });
+
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    listEl.classList.remove("is-dragging");
+    if (moved) {
+      listEl._suppressChipClick = true;
+      setTimeout(() => { listEl._suppressChipClick = false; }, 0);
+    }
+  };
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+})();
+
+function syncQuickChips() {
+  const cur = state.search.trim().toLowerCase();
+  document.querySelectorAll(".quick-chip").forEach(chip => {
+    const val = (chip.dataset.chip || "").toLowerCase();
+    const active = Boolean(cur) && val === cur;
+    chip.classList.toggle("is-active", active);
+    chip.classList.toggle("text-slate-700", !active);
+    chip.classList.toggle("dark:text-slate-200", !active);
+    chip.setAttribute("aria-pressed", String(active));
+  });
+}
+
+function buildAgencyMeta(filtersData) {
+  agencyMeta = {};
+  (filtersData?.agencies || []).forEach(a => {
+    if (a?.name) {
+      agencyMeta[a.name] = {
+        city: a.city || "",
+        province: a.province || "",
+        region: a.region || ""
+      };
+    }
+  });
+}
+
+function populateFilterControls() {
+  if (!FILTERS) return;
+
+  const regions = FILTERS.regions || [];
+  const provinces = (FILTERS.provinces || []).filter(p => !state.region || p.region === state.region);
+  const cities = (FILTERS.cities || []).filter(c =>
+    (!state.region || c.region === state.region) &&
+    (!state.province || c.province === state.province)
+  );
+
+  const fillSelect = (id, list, placeholder, current) => {
+    const el = $(id);
+    if (!el) return "";
+    const optionsHtml = `<option value="">${placeholder}</option>` + list.map(item => {
+      const val = typeof item === "object" ? item.name : item;
+      return `<option value="${esc(val)}">${esc(smartCase(val))}</option>`;
+    }).join("");
+    el.innerHTML = optionsHtml;
+    const valid = list.some(item => (typeof item === "object" ? item.name : item) === current);
+    el.value = valid ? current : "";
+    return el.value;
+  };
+
+  state.region = fillSelect("fRegion", regions, "All Regions", state.region);
+  state.province = fillSelect("fProvince", provinces, "All Provinces", state.province);
+  state.city = fillSelect("fCity", cities, "All Cities", state.city);
+
+  // Clean Alphabetical Category <select> (UNSPSC-backed, no leading numeric codes)
+  const catSelect = $("fCategory");
+  if (catSelect) {
+    const resolvedCats = (FILTERS.categories || [])
+      .map(resolveUnspscMeta)
+      .map(c => ({
+        ...c,
+        cleanLabel: String(c.unspsc_family || smartCase(c.name)).replace(/^\d{6,8}\s*[-–·:]\s*/g, "").trim()
+      }))
+      .sort((a, b) => a.cleanLabel.localeCompare(b.cleanLabel, undefined, { sensitivity: "base" }));
+
+    const totalAll = resolvedCats.reduce((sum, c) => sum + c.n, 0);
+    // let html = `<option value="">All Categories (${num(totalAll)})</option>`;
+    let html = `<option value="">All Categories</option>`;
+    const validValues = new Set([""]);
+
+    resolvedCats.forEach(c => {
+      validValues.add(c.name);
+      // html += `<option value="${esc(c.name)}">${esc(c.cleanLabel)} (${num(c.n)})</option>`;
+      html += `<option value="${esc(c.name)}">${esc(c.cleanLabel)}</option>`;
+    });
+
+    catSelect.innerHTML = html;
+    if (!validValues.has(state.category)) {
+      state.category = "";
+    }
+    catSelect.value = state.category;
+  }
+
+  countActiveFilters();
+}
+
+function countActiveFilters() {
+  let n = 0;
+  if (state.region) n++;
+  if (state.province) n++;
+  if (state.city) n++;
+  if (state.category) n++;
+  if (state.minBudget > BUDGET_MIN || state.maxBudget < BUDGET_MAX) n++;
+  const badge = $("filterBadge");
+  if (badge) {
+    badge.textContent = String(n);
+    badge.hidden = n === 0;
+  }
+}
+
+function formatNumberWithCommas(val) {
+  return Number(val).toLocaleString("en-PH", { maximumFractionDigits: 0 });
+}
+
+function parseBudgetInputVal(val, fallback = 0) {
+  const digits = String(val ?? "").replace(/\D/g, "");
+  if (!digits) return fallback;
+  const n = Number(digits);
+  return Number.isNaN(n) ? fallback : n;
+}
+
+function formatBudgetInputSmooth(inputEl) {
+  if (!inputEl) return null;
+  const raw = String(inputEl.value ?? "");
+  const caret = typeof inputEl.selectionStart === "number" ? inputEl.selectionStart : raw.length;
+  let digitsBeforeCaret = 0;
+  for (let i = 0; i < caret && i < raw.length; i++) {
+    if (/\d/.test(raw[i])) digitsBeforeCaret++;
+  }
+
+  let digits = raw.replace(/\D/g, "");
+  if (!digits) {
+    inputEl.value = "";
+    return null;
+  }
+
+  let numeric = Number(digits);
+  if (numeric > BUDGET_MAX) {
+    numeric = BUDGET_MAX;
+  }
+  const formatted = formatNumberWithCommas(numeric);
+  inputEl.value = formatted;
+
+  if (typeof inputEl.setSelectionRange === "function") {
+    let seen = 0;
+    let nextPos = formatted.length;
+    for (let i = 0; i < formatted.length; i++) {
+      if (/\d/.test(formatted[i])) seen++;
+      if (seen >= digitsBeforeCaret) {
+        nextPos = digitsBeforeCaret === 0 ? 0 : i + 1;
+        break;
+      }
+    }
+    if (digitsBeforeCaret === 0) nextPos = 0;
+    inputEl.setSelectionRange(nextPos, nextPos);
+  }
+  return numeric;
+}
+
+function snapToBudgetGuidepost(val) {
+  for (const gp of BUDGET_GUIDEPOSTS) {
+    if (Math.abs(val - gp) <= BUDGET_SNAP_THRESHOLD) return gp;
+  }
+  return Math.max(BUDGET_MIN, Math.min(BUDGET_MAX, Math.round(val / 1000) * 1000));
+}
+
+function syncSliderUI(snap = false, activeHandle = null, preserveFocusedInput = false) {
+  const minSliderEl = $("minSlider");
+  const maxSliderEl = $("maxSlider");
+  if (!minSliderEl || !maxSliderEl) return;
+
+  let min = Number(minSliderEl.value);
+  let max = Number(maxSliderEl.value);
+  if (Number.isNaN(min)) min = BUDGET_MIN;
+  if (Number.isNaN(max)) max = BUDGET_MAX;
+
+  min = Math.max(BUDGET_MIN, Math.min(BUDGET_MAX - BUDGET_MIN_GAP, min));
+  max = Math.min(BUDGET_MAX, Math.max(BUDGET_MIN + BUDGET_MIN_GAP, max));
+
+  if (snap) {
+    if (activeHandle === "min") {
+      min = snapToBudgetGuidepost(min);
+    } else if (activeHandle === "max") {
+      max = snapToBudgetGuidepost(max);
+    } else {
+      min = snapToBudgetGuidepost(min);
+      max = snapToBudgetGuidepost(max);
+    }
+  }
+
+  // Enforce strict minimum gap of ₱1,000 so handles never overlap or lock up
+  if (activeHandle === "min") {
+    min = Math.max(BUDGET_MIN, Math.min(min, max - BUDGET_MIN_GAP));
+    if (max < min + BUDGET_MIN_GAP) max = Math.min(BUDGET_MAX, min + BUDGET_MIN_GAP);
+  } else if (activeHandle === "max") {
+    max = Math.min(BUDGET_MAX, Math.max(max, min + BUDGET_MIN_GAP));
+    if (min > max - BUDGET_MIN_GAP) min = Math.max(BUDGET_MIN, max - BUDGET_MIN_GAP);
+  } else if (min > max - BUDGET_MIN_GAP) {
+    min = Math.max(BUDGET_MIN, max - BUDGET_MIN_GAP);
+    if (max - min < BUDGET_MIN_GAP) {
+      max = Math.min(BUDGET_MAX, min + BUDGET_MIN_GAP);
+    }
+  }
+
+  minSliderEl.value = String(min);
+  maxSliderEl.value = String(max);
+  minSliderEl.style.zIndex = min > BUDGET_MAX / 2 ? "4" : "2";
+  maxSliderEl.style.zIndex = min > BUDGET_MAX / 2 ? "2" : "4";
+
+  state.minBudget = min;
+  state.maxBudget = max;
+  if (!preserveFocusedInput || document.activeElement !== $("minInput")) {
+    setVal("minInput", formatNumberWithCommas(min));
+  }
+  if (!preserveFocusedInput || document.activeElement !== $("maxInput")) {
+    setVal("maxInput", formatNumberWithCommas(max));
+  }
+
+  const pctMin = (min / BUDGET_MAX) * 100;
+  const pctMax = (max / BUDGET_MAX) * 100;
+  const fill = $("rangeFill");
+  if (fill) {
+    fill.style.left = `${pctMin}%`;
+    fill.style.right = `${100 - pctMax}%`;
+  }
+
+  setText(
+    "budgetReadout",
+    `₱${formatNumberWithCommas(min)} – ${max >= BUDGET_MAX ? "₱10,000,000+" : "₱" + formatNumberWithCommas(max)}`
+  );
+
+  countActiveFilters();
+}
+
+function filterParams(forItems) {
+  const p = new URLSearchParams();
+  if (state.region) p.set("region", state.region);
+  if (state.province) p.set("province", state.province);
+  if (state.city) p.set("city", state.city);
+  if (state.category) p.set("category", state.category);
+
+  if (state.minBudget > BUDGET_MIN) {
+    p.set("min_budget", String(state.minBudget));
+  } else if (forItems) {
+    p.set("min_budget", String(state.minBudget));
+  }
+  if (state.maxBudget < BUDGET_MAX) {
+    p.set("max_budget", String(state.maxBudget));
+  }
+  return p;
+}
 
 function saveFilterState() {
-    try {
-        const state = {
-            item: $("item").value,
-            q: $("q").value,
-            region: $("f-region").value,
-            province: $("f-province").value,
-            city: $("f-city").value,
-            category: $("f-category").value,
-            status: $("f-status").value,
-            minb: $("minInput").value,
-            maxb: $("maxInput").value,
-        };
-        sessionStorage.setItem(FILTER_STORAGE_KEY, JSON.stringify(state));
-    } catch (e) {}
+  try {
+    sessionStorage.setItem(FILTER_STORAGE_KEY, JSON.stringify({
+      search: state.search,
+      region: state.region,
+      province: state.province,
+      city: state.city,
+      category: state.category,
+      minBudget: state.minBudget,
+      maxBudget: state.maxBudget
+    }));
+  } catch {}
 }
 
 function restoreFilterState() {
-    try {
-        const raw = sessionStorage.getItem(FILTER_STORAGE_KEY);
-        if (!raw) return;
-        const s = JSON.parse(raw);
+  try {
+    const raw = sessionStorage.getItem(FILTER_STORAGE_KEY);
+    if (!raw) return;
+    const s = JSON.parse(raw);
 
-        if (s.item != null) {
-            $("item").value = s.item;
-            syncClearSearch();
-        }
-        if (s.q != null) {
-            $("q").value = s.q;
-        }
+    if (typeof s.search === "string") {
+      state.search = s.search;
+      setVal("omniSearch", s.search);
+      setHidden("clearSearchBtn", !s.search);
+    }
+    if (typeof s.region === "string") state.region = s.region;
+    if (typeof s.province === "string") state.province = s.province;
+    if (typeof s.city === "string") state.city = s.city;
+    if (typeof s.category === "string") state.category = s.category;
+    if (s.minBudget != null) {
+      setVal("minSlider", String(Math.min(BUDGET_MAX - BUDGET_MIN_GAP, Math.max(BUDGET_MIN, Number(s.minBudget) || 0))));
+    }
+    if (s.maxBudget != null) {
+      setVal("maxSlider", String(Math.min(BUDGET_MAX, Math.max(BUDGET_MIN + BUDGET_MIN_GAP, Number(s.maxBudget) || BUDGET_MAX))));
+    }
 
-        // Restore cascading location dropdowns step-by-step so child options exist
-        if (s.region && [...$("f-region").options].some(o => o.value === s.region)) {
-            $("f-region").value = s.region;
-            fillFilters();
-        }
-        if (s.province && [...$("f-province").options].some(o => o.value === s.province)) {
-            $("f-province").value = s.province;
-            fillFilters();
-        }
-        if (s.city && [...$("f-city").options].some(o => o.value === s.city)) {
-            $("f-city").value = s.city;
-            fillFilters();
-        }
-
-        if (s.category && [...$("f-category").options].some(o => o.value === s.category)) {
-            $("f-category").value = s.category;
-        }
-        if (s.status && [...$("f-status").options].some(o => o.value === s.status)) {
-            $("f-status").value = s.status;
-        }
-
-        if (typeof syncCustomSelect === "function") {
-            Object.values(SEL).forEach(id => {
-                if ($(id)) syncCustomSelect($(id));
-            });
-        }
-
-        if (s.minb != null && s.maxb != null) {
-            $("minb").value = s.minb;
-            $("maxb").value = s.maxb;
-            updatePriceRange("min", false);
-        }
-
-        // Sync agency × clear button if defined
-        const clearAgencyBtn = $("clear-agency");
-        if (clearAgencyBtn) {
-            const hasAgency = $("q").value.trim() !== "";
-            $("q").classList.toggle("has-value", hasAgency);
-            clearAgencyBtn.hidden = !hasAgency;
-        }
-
-        countFilters();
-    } catch (e) {}
+    syncSliderUI(false);
+    populateFilterControls();
+    syncQuickChips();
+  } catch {}
 }
 
-
-const FILTERS_DATA_CACHE_KEY = "procurement-filters-data-v1";
-
-function syncMapMode() {
-    const mapMode = $("mapMode");
-    if (!mapMode) return;
-    const hasItem = Boolean($("item")?.value.trim());
-    mapMode.innerHTML = hasItem
-        ? '<span class="mode-kicker">View by:</span> Item'
-        : '<span class="mode-kicker">View by:</span> Agency location';
+// =========================================================================
+// 5. Legend, Benchmark Summary, Sorting & Ranked Location Cards
+// =========================================================================
+function isReferenceSearch(q) {
+  const s = String(q || "").trim();
+  if (!s) return false;
+  return /^(?:(?:bid|award|ref(?:erence)?)\s*[:\-#]?\s*)?\d[\d\s\-]{2,}$/i.test(s);
 }
 
+function syncModeAndLegend(isItemMode, searchLabel = "") {
+  const isRef = isReferenceSearch(searchLabel);
 
-// --- Price Range Slider Logic ---
-const minSlider = $("minb");
-const maxSlider = $("maxb");
-const minInput = $("minInput");
-const maxInput = $("maxInput");
+  if (isRef) {
+    setText("modeLabel", "View by: Award ID");
+    setHTML("legendItems", `
+      <span class="inline-flex items-center gap-1.5 whitespace-nowrap"><i class="w-2 h-2 rounded-full bg-blue-600 inline-block shrink-0"></i> Matched</span>
+      <span class="inline-flex items-center gap-1.5 whitespace-nowrap"><i class="w-2 h-2 rounded-full bg-amber-500 inline-block shrink-0"></i> Selected</span>
+    `);
+    return;
+  }
 
-function updatePriceRange(source, triggerRefresh = true) {
-    let min = Number(minSlider.value);
-    let max = Number(maxSlider.value);
+  if (isItemMode) {
+    setText("modeLabel", "View by: Item");
+    setHTML("legendItems", `
+      <span class="inline-flex items-center gap-1.5 whitespace-nowrap"><i class="w-2 h-2 rounded-full bg-emerald-600 inline-block shrink-0"></i> Lowest</span>
+      <span class="inline-flex items-center gap-1.5 whitespace-nowrap"><i class="w-2 h-2 rounded-full bg-blue-600 inline-block shrink-0"></i> Typical</span>
+      <span class="inline-flex items-center gap-1.5 whitespace-nowrap"><i class="w-2 h-2 rounded-full bg-rose-600 inline-block shrink-0"></i> Highest</span>
+      <span class="inline-flex items-center gap-1.5 whitespace-nowrap"><i class="w-2 h-2 rounded-full bg-amber-500 inline-block shrink-0"></i> Selected</span>
+    `);
+    return;
+  }
 
-    // Prevent sliders from crossing over
-    if (min > max) {
-        if (source === "min") {
-            min = max;
-            minSlider.value = min;
+  setText("modeLabel", "View by: Agency Location");
+  setHTML("legendItems", isClusterMode
+    ? `<span class="inline-flex items-center gap-1.5 whitespace-nowrap"><i class="w-2 h-2 rounded-full bg-blue-600 inline-block shrink-0"></i> Region</span>
+       <span class="inline-flex items-center gap-1.5 whitespace-nowrap"><i class="w-2 h-2 rounded-full bg-amber-500 inline-block shrink-0"></i> Selected</span>`
+    : `<span class="inline-flex items-center gap-1.5 whitespace-nowrap"><i class="w-2 h-2 rounded-full bg-blue-600 inline-block shrink-0"></i> Agency</span>
+       <span class="inline-flex items-center gap-1.5 whitespace-nowrap"><i class="w-2 h-2 rounded-full bg-amber-500 inline-block shrink-0"></i> Selected</span>`);
+}
+
+function renderBenchmarkSummary(summary) {
+  lastSummaryData = summary;
+  const sec = $("benchmarkSection");
+  if (!sec) return;
+
+  const data = {
+    per_item: (summary && summary.per_item) || { available: 0, national: null, regions: [] },
+    whole_lot: (summary && summary.whole_lot) || { available: 0, national: null, regions: [] }
+  };
+
+  const perCount = data.per_item.available || 0;
+  const lotCount = data.whole_lot.available || 0;
+  setText("countPerItem", num(perCount));
+  setText("countWholeLot", num(lotCount));
+
+  if (!perCount && !lotCount) {
+    sec.hidden = true;
+    return;
+  }
+
+  if (state.summaryBasis === "per_item" && !perCount && lotCount) {
+    state.summaryBasis = "whole_lot";
+  } else if (state.summaryBasis === "whole_lot" && !lotCount && perCount) {
+    state.summaryBasis = "per_item";
+  }
+
+  document.querySelectorAll(".basis-tab").forEach(btn => {
+    const isThis = btn.dataset.basis === state.summaryBasis;
+    const disabled = (btn.dataset.basis === "per_item" && !perCount) || (btn.dataset.basis === "whole_lot" && !lotCount);
+    btn.disabled = disabled;
+    btn.className = isThis
+      ? "basis-tab px-2.5 py-1 rounded-lg bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm transition"
+      : "basis-tab px-2.5 py-1 rounded-lg text-slate-600 dark:text-slate-400 disabled:opacity-40 transition";
+  });
+
+  const active = data[state.summaryBasis];
+  const priceKey = state.summaryBasis === "per_item" ? "unit_budget" : "item_budget";
+  const nat = active.national || {};
+  const lo = nat.lowest;
+  const hi = nat.highest;
+
+  sec.hidden = false;
+
+  const kpiBtn = (entry, label, val, toneClass) => {
+    if (entry && entry.address_id != null) {
+      return `<button type="button" data-focus-id="${esc(entry.address_id)}" title="Focus ${esc(smartCase(entry.entity))} on map"
+        class="rounded-xl ${toneClass} p-2 text-left hover:scale-[1.02] transition">
+        <span class="text-[10px] font-bold uppercase block opacity-80">${label}</span>
+        <strong class="text-xs font-extrabold block truncate">${val}</strong>
+      </button>`;
+    }
+    return `<div class="rounded-xl ${toneClass} p-2 text-left">
+      <span class="text-[10px] font-bold uppercase block opacity-80">${label}</span>
+      <strong class="text-xs font-extrabold block truncate">${val}</strong>
+    </div>`;
+  };
+
+  setHTML("kpiStrip",
+    kpiBtn(lo, "Lowest", lo ? pesoShort(lo[priceKey]) : "n/a",
+      "bg-emerald-50/90 dark:bg-emerald-500/15 border border-emerald-200/70 dark:border-emerald-500/30 text-emerald-900 dark:text-emerald-100") +
+    kpiBtn(null, "Median", nat.median != null ? pesoShort(nat.median) : "n/a",
+      "bg-white dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80 text-slate-900 dark:text-white") +
+    kpiBtn(hi, "Highest", hi ? pesoShort(hi[priceKey]) : "n/a",
+      "bg-rose-50/90 dark:bg-rose-500/15 border border-rose-200/70 dark:border-rose-500/30 text-rose-900 dark:text-rose-100")
+  );
+
+  const extremeCard = (entry, isLow) => {
+    if (!entry) return "";
+    const agency = smartCase(entry.entity) || "Agency";
+    const itemLabel = smartCase(entry.item) || "Item";
+    const region = entry.region || "Unspecified region";
+    const badgeText = isLow
+      ? (state.summaryBasis === "per_item" ? "Lowest / Unit" : "Smallest Lot")
+      : (state.summaryBasis === "per_item" ? "Highest / Unit" : "Largest Lot");
+    return `<button type="button" data-focus-id="${esc(entry.address_id)}"
+      class="w-full rounded-xl bg-white dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-700/80 p-2.5 text-left hover:border-blue-400 transition block">
+      <div class="flex items-center justify-between gap-2">
+        <span class="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${isLow ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300" : "bg-rose-50 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300"}">${badgeText}</span>
+        <strong class="text-xs font-bold text-slate-900 dark:text-white">${peso(entry[priceKey])}</strong>
+      </div>
+      <p class="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate mt-1">${esc(agency)}</p>
+      <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate">${esc(itemLabel)} · ${num(entry.quantity)} ${esc(entry.uom || "")} (${esc(region)})</p>
+      <p class="text-[10px] font-sans tabular-nums text-slate-400 mt-0.5 truncate">${sumRefText(entry)}</p>
+    </button>`;
+  };
+
+  const showBothExtremes = lo && hi && (lo.address_id !== hi.address_id || lo[priceKey] !== hi[priceKey]);
+  setHTML("extremeCards", extremeCard(lo, true) + (showBothExtremes ? extremeCard(hi, false) : ""));
+
+  const regions = active.regions || [];
+  const regDetails = $("regionalDetails");
+  if (regDetails) {
+    if (!regions.length) {
+      regDetails.hidden = true;
+    } else {
+      regDetails.hidden = false;
+      const globalLoVal = lo && typeof lo[priceKey] === "number" ? lo[priceKey] : null;
+      const globalHiVal = hi && typeof hi[priceKey] === "number" ? hi[priceKey] : null;
+      const globalSpan = (globalLoVal != null && globalHiVal != null && globalHiVal > globalLoVal)
+        ? globalHiVal - globalLoVal
+        : 0;
+      const maxMed = Math.max(...regions.map(r => Number(r.median) || 0), 1);
+
+      setText("regionalSummaryTitle", `Regional breakdown (${regions.length} region${regions.length === 1 ? "" : "s"})`);
+      setHTML("regionalBars", regions.map(rg => {
+        const rLo = rg.lowest && typeof rg.lowest[priceKey] === "number" ? rg.lowest[priceKey] : null;
+        const rHi = rg.highest && typeof rg.highest[priceKey] === "number" ? rg.highest[priceKey] : null;
+
+        let barHtml;
+        if (globalSpan > 0 && rLo != null && rHi != null) {
+          const leftPct = Math.max(0, Math.min(100, ((rLo - globalLoVal) / globalSpan) * 100));
+          const rightPct = Math.max(0, Math.min(100 - leftPct, 100 - ((rHi - globalLoVal) / globalSpan) * 100));
+          const widthPct = Math.max(8, 100 - leftPct - rightPct);
+          barHtml = `<div class="reg-range-track"><span class="reg-range-fill" style="left:${leftPct.toFixed(1)}%;width:${widthPct.toFixed(1)}%"></span></div>`;
         } else {
-            max = min;
-            maxSlider.value = max;
+          const pct = Math.max(12, Math.round(((Number(rg.median) || 0) / maxMed) * 100));
+          barHtml = `<div class="reg-range-track"><span class="reg-range-fill" style="left:0%;width:${pct}%"></span></div>`;
         }
+
+        const lowChip = rg.lowest?.address_id != null
+          ? `<button type="button" data-focus-id="${esc(rg.lowest.address_id)}" title="Lowest in ${esc(rg.region)}: ${peso(rLo)}"
+               class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 text-[10px] font-sans font-medium tabular-nums hover:underline">Low ${pesoShort(rLo)}</button>`
+          : "";
+        const highChip = rg.highest?.address_id != null
+          ? `<button type="button" data-focus-id="${esc(rg.highest.address_id)}" title="Highest in ${esc(rg.region)}: ${peso(rHi)}"
+               class="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 text-[10px] font-sans font-medium tabular-nums hover:underline">High ${pesoShort(rHi)}</button>`
+          : "";
+
+        return `<div class="space-y-1">
+          <div class="flex items-center justify-between gap-2 text-[11px]">
+            <span class="font-medium text-slate-700 dark:text-slate-200 truncate">${esc(rg.region)} <span class="text-slate-400 font-normal">(${num(rg.count)})</span></span>
+            <span class="font-sans font-medium tabular-nums text-slate-900 dark:text-white shrink-0" title="Regional median">${pesoShort(rg.median)}</span>
+          </div>
+          ${barHtml}
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[10px] text-slate-400">${num(rg.count)} line${rg.count === 1 ? "" : "s"} · median</span>
+            <div class="flex items-center gap-1">${lowChip}${highChip}</div>
+          </div>
+        </div>`;
+      }).join(""));
+    }
+  }
+
+  setText(
+    "benchmarkFootnote",
+    state.summaryBasis === "per_item"
+      ? "Unit estimates derived from independent line-item budgets."
+      : "Whole-lot contract totals; not divided by unit quantity."
+  );
+}
+
+// =========================================================================
+// 5B. Right Sidebar Card Sorting
+// =========================================================================
+function renderSortPills() {
+  document.querySelectorAll(".sort-pill").forEach(btn => {
+    const key = btn.dataset.sort;
+    const isActive = state.sortBy === key;
+    const dir = state.sortDirs[key];
+    btn.classList.toggle("is-active", isActive);
+    btn.setAttribute("aria-pressed", String(isActive));
+
+    if (key === "price") {
+      btn.textContent = dir === "asc" ? "Price ↑" : "Price ↓";
+      btn.title = dir === "asc" ? "Price: Low to High" : "Price: High to Low";
+    } else if (key === "type") {
+      btn.textContent = dir === "per_item" ? "Per Item" : "Whole Lot";
+      btn.title = dir === "per_item" ? "Prioritize Per-Item records" : "Prioritize Whole-Lot records";
+    } else if (key === "alpha") {
+      btn.textContent = dir === "asc" ? "A → Z" : "Z → A";
+      btn.title = dir === "asc" ? "Alphabetical A to Z" : "Alphabetical Z to A";
+    } else if (key === "region") {
+      btn.textContent = dir === "asc" ? "Region ↑" : "Region ↓";
+      btn.title = dir === "asc" ? "Region A to Z" : "Region Z to A";
+    }
+  });
+}
+
+function getSortablePrice(p, isItemMode) {
+  if (isItemMode) {
+    if (p.n_comparable && p.median_unit != null) return Number(p.median_unit);
+    if (p.n_comparable && p.min_unit != null) return Number(p.min_unit);
+    if (p.lot_min != null) return Number(p.lot_min);
+    return null;
+  }
+  return p.total_budget != null ? Number(p.total_budget) : null;
+}
+
+function sortLocationRows(rows, isItemMode) {
+  const activeDir = state.sortDirs[state.sortBy];
+  const dirMul = activeDir === "desc" ? -1 : 1;
+  return [...rows].sort((a, b) => {
+    if (state.sortBy === "alpha") {
+      const na = smartCase(a.entities || "");
+      const nb = smartCase(b.entities || "");
+      return dirMul * na.localeCompare(nb, undefined, { sensitivity: "base" });
+    }
+    if (state.sortBy === "region") {
+      const ra = getLocationRegion(a);
+      const rb = getLocationRegion(b);
+      const cmp = dirMul * ra.localeCompare(rb, undefined, { sensitivity: "base" });
+      if (cmp !== 0) return cmp;
+      return smartCase(a.entities || "").localeCompare(smartCase(b.entities || ""), undefined, { sensitivity: "base" });
+    }
+    if (state.sortBy === "type") {
+      const preferPerItem = activeDir !== "whole_lot";
+      const score = p => {
+        if (isItemMode) {
+          return (p.n_comparable > 0) ? 1 : 0;
+        }
+        // Agency mode fallback: multi-contract / itemized vs single large contract
+        return (Number(p.contracts) || 0) > 1 ? 1 : 0;
+      };
+      const sa = score(a);
+      const sb = score(b);
+      if (sa !== sb) return preferPerItem ? sb - sa : sa - sb;
+      const pa = getSortablePrice(a, isItemMode) ?? Infinity;
+      const pb = getSortablePrice(b, isItemMode) ?? Infinity;
+      return pa - pb;
     }
 
-    // Sync manual inputs
-    minInput.value = min;
-    maxInput.value = max;
-
-    // Update UI labels
-    $("minLabel").textContent = "₱" + min.toLocaleString("en-PH");
-    $("maxLabel").textContent = max >= 10000000
-        ? "₱10,000,000+"
-        : "₱" + max.toLocaleString("en-PH");
-
-    countFilters();
-    if (triggerRefresh) later();
+    // Default / "price"
+    const pa = getSortablePrice(a, isItemMode);
+    const pb = getSortablePrice(b, isItemMode);
+    if (pa == null && pb == null) return 0;
+    if (pa == null) return 1;
+    if (pb == null) return -1;
+    if (pa !== pb) return dirMul * (pa - pb);
+    return smartCase(a.entities || "").localeCompare(smartCase(b.entities || ""), undefined, { sensitivity: "base" });
+  });
 }
 
-minSlider.addEventListener("input", () => updatePriceRange("min"));
-maxSlider.addEventListener("input", () => updatePriceRange("max"));
+const COMPARE_CHECK_ICON = `<svg class="w-3 h-3 shrink-0" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>`;
 
-minInput.addEventListener("change", () => {
-    minSlider.value = Math.min(
-        10000000,
-        Math.max(1000, Number(minInput.value) || 1000)
-    );
-    updatePriceRange("min");
-});
-
-maxInput.addEventListener("change", () => {
-    maxSlider.value = Math.min(
-        10000000,
-        Math.max(1000, Number(maxInput.value) || 1000)
-    );
-    updatePriceRange("max");
-});
-
-function restoreInstantState() {
-    try {
-        const raw = sessionStorage.getItem(FILTER_STORAGE_KEY);
-        if (!raw) return;
-        const s = JSON.parse(raw);
-
-        if (s.item != null) {
-            $("item").value = s.item;
-            syncClearSearch();
-            syncMapMode();
-        }
-        if (s.q != null) {
-            $("q").value = s.q;
-            const clearAgencyBtn = $("clear-agency");
-            if (clearAgencyBtn) {
-                const hasAgency = $("q").value.trim() !== "";
-                $("q").classList.toggle("has-value", hasAgency);
-                clearAgencyBtn.hidden = !hasAgency;
-            }
-        }
-        if (s.minb != null && s.maxb != null) {
-            minSlider.value = s.minb;
-            maxSlider.value = s.maxb;
-            minInput.value = s.minb;
-            maxInput.value = s.maxb;
-            updatePriceRange("min", false);
-        }
-    } catch (e) {}
+function compareBtnClass(inCompare, isPopup = false) {
+  const base = isPopup
+    ? "pop-cmp-btn py-2 px-3 rounded-xl text-xs font-medium transition inline-flex items-center justify-center gap-1.5"
+    : "px-2.5 py-1 rounded-lg text-[11px] font-medium transition shrink-0 inline-flex items-center gap-1";
+  if (inCompare) {
+    return `${base} border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50/75 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300`;
+  }
+  return isPopup
+    ? `${base} bg-blue-600 hover:bg-blue-700 text-white`
+    : `${base} bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700`;
 }
 
-restoreInstantState();
+function compareBtnHTML(inCompare, isPopup = false) {
+  if (inCompare) {
+    return `${COMPARE_CHECK_ICON}<span>${isPopup ? "In Compare" : "Added"}</span>`;
+  }
+  return `<span>+ Compare</span>`;
+}
 
-// Hydrate immediately from cached /api/filters data if available (zero blank flash)
+function renderLocationCards() {
+  renderSortPills();
+  const rows = sortLocationRows(lastFeatures.map(f => f.properties), lastIsItemMode);
+
+  if (!rows.length) {
+    setHTML("locationList", `
+      <div class="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center space-y-2">
+        <p class="text-sm font-semibold text-slate-800 dark:text-slate-100">No matching procurement records</p>
+        <p class="text-xs text-slate-500 dark:text-slate-400">Try clearing your filters or searching for “laptop”, “printer”, or “monitor”.</p>
+      </div>
+    `);
+    return;
+  }
+
+  setHTML("locationList", rows.map((p, idx) => {
+    const inCompare = state.selectedCompare.some(s => s.id === p.id);
+    const metaLabel = getLocationMeta(p);
+    let priceBadge;
+    if (lastIsItemMode) {
+      if (p.n_comparable && p.min_unit != null) {
+        const rangeStr = p.min_unit === p.max_unit
+          ? peso(p.min_unit)
+          : `${pesoShort(p.min_unit)} – ${pesoShort(p.max_unit)}`;
+        priceBadge = `<span class="text-xs font-semibold tabular-nums text-[#047857] dark:text-emerald-300">${rangeStr} <span class="font-normal text-[10px] text-slate-500 dark:text-slate-400">/ item est.</span></span>`;
+      } else {
+        priceBadge = `<span class="text-xs font-semibold tabular-nums text-[#b45309] dark:text-amber-300">${lotRangeText(p)} <span class="font-normal text-[10px] text-slate-500 dark:text-slate-400">whole lot</span></span>`;
+      }
+    } else {
+      priceBadge = `<span class="text-xs font-semibold text-blue-600 dark:text-blue-400">${num(p.contracts)} contract${p.contracts === 1 ? "" : "s"} · ${pesoShort(p.total_budget)}</span>`;
+    }
+
+    return `
+      <article role="listitem" draggable="true" data-loc-id="${p.id}"
+        class="loc-card group rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700/80 p-3.5 hover:border-blue-400 dark:hover:border-blue-500 shadow-xs transition cursor-pointer">
+        <div class="flex items-start gap-2.5">
+          <span class="w-6 h-6 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
+            ${idx + 1}
+          </span>
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[10px] font-medium uppercase tracking-wider text-slate-400 truncate">${esc(metaLabel)}</span>
+            </div>
+            <h3 class="text-xs font-semibold text-slate-900 dark:text-white leading-snug group-hover:text-blue-600 dark:group-hover:text-blue-400 transition mt-0.5">
+              ${esc(smartCase(p.entities))}
+            </h3>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">${esc(p.address)}</p>
+            <div class="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div class="min-w-0 truncate">${priceBadge}</div>
+              <button type="button" data-compare-id="${p.id}" class="${compareBtnClass(inCompare, false)}">
+                ${compareBtnHTML(inCompare, false)}
+              </button>
+            </div>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join(""));
+}
+
+// =========================================================================
+// 6. Popups & Map/Rail Orchestration
+// =========================================================================
+function buildAgencyPopupHTML(p) {
+  const inCompare = state.selectedCompare.some(s => s.id === p.id);
+  const metaLabel = getLocationMeta(p);
+  return `
+    <div class="p-4 space-y-3">
+      <div class="popup-drag-handle pr-10 cursor-grab active:cursor-grabbing" draggable="true" data-drag-loc-id="${p.id}" title="Drag header to Compare Slot A or B">
+        <span class="text-[10px] font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">${esc(metaLabel)}</span>
+        <h3 class="text-sm font-semibold text-slate-900 dark:text-white leading-snug mt-0.5">${esc(smartCase(p.entities))}</h3>
+        <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">${esc(p.address)}</p>
+      </div>
+      <div class="grid grid-cols-2 gap-2 bg-slate-50 dark:bg-slate-800/80 rounded-xl p-2.5 text-xs">
+        <div>
+          <span class="text-[10px] uppercase tracking-wider text-slate-400 font-medium block">Contracts</span>
+          <strong class="text-slate-900 dark:text-white font-semibold">${num(p.contracts)}</strong>
+        </div>
+        <div>
+          <span class="text-[10px] uppercase tracking-wider text-slate-400 font-medium block">Total ABC</span>
+          <strong class="text-blue-600 dark:text-blue-400 font-semibold">${pesoShort(p.total_budget)}</strong>
+        </div>
+      </div>
+      <div>
+        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Recent Contracts</div>
+        <div id="pop-lines-${p.id}" class="popup-scroll-list max-h-52 overflow-y-auto custom-scroll">
+          <p class="text-xs text-slate-400 py-2">Loading contracts…</p>
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-2 pt-1">
+        <button type="button" data-drawer-id="${p.id}"
+          class="py-2 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 transition">
+          View all contracts
+        </button>
+        <button type="button" data-cmp-id="${p.id}" class="${compareBtnClass(inCompare, true)}">
+          ${compareBtnHTML(inCompare, true)}
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function buildItemPopupHTML(p) {
+  const inCompare = state.selectedCompare.some(s => s.id === p.id);
+  const metaLabel = getLocationMeta(p);
+  const priceHeadline = p.n_comparable
+    ? (p.min_unit === p.max_unit ? pesoShort(p.min_unit) : `${pesoShort(p.min_unit)}–${pesoShort(p.max_unit)}`)
+    : lotRangeText(p);
+
+  return `
+    <div class="p-4 space-y-3">
+      <div class="popup-drag-handle pr-10 cursor-grab active:cursor-grabbing" draggable="true" data-drag-loc-id="${p.id}" title="Drag header to Compare Slot A or B">
+        <span class="text-[10px] font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">${esc(metaLabel)}</span>
+        <h3 class="text-sm font-semibold text-slate-900 dark:text-white leading-snug mt-0.5">${esc(smartCase(p.entities))}</h3>
+        <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">${esc(p.address)}</p>
+      </div>
+      <div class="grid grid-cols-2 gap-2 bg-slate-50 dark:bg-slate-800/80 rounded-xl p-2.5 text-xs">
+        <div>
+          <span class="text-[10px] uppercase tracking-wider text-slate-400 font-medium block">Matched Lines</span>
+          <strong class="text-slate-900 dark:text-white font-semibold">${num(p.n_items)}${p.total_qty ? ` (${num(p.total_qty)} units)` : ""}</strong>
+        </div>
+        <div>
+          <span class="text-[10px] uppercase tracking-wider text-slate-400 font-medium block">${p.n_comparable ? "Est. Unit Range" : "Whole Lot"}</span>
+          <strong class="text-blue-600 dark:text-blue-400 font-semibold">${priceHeadline}</strong>
+        </div>
+      </div>
+      <div>
+        <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Matching Item Lines</div>
+        <div id="pop-lines-${p.id}" class="popup-scroll-list max-h-52 overflow-y-auto custom-scroll">
+          <p class="text-xs text-slate-400 py-2">Loading matching items…</p>
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-2 pt-1">
+        <button type="button" data-drawer-id="${p.id}"
+          class="py-2 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 transition">
+          View all contracts
+        </button>
+        <button type="button" data-cmp-id="${p.id}" class="${compareBtnClass(inCompare, true)}">
+          ${compareBtnHTML(inCompare, true)}
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function wirePopupActions(popupEl, p) {
+  const drawerBtn = popupEl.querySelector(`[data-drawer-id="${p.id}"]`);
+  if (drawerBtn) drawerBtn.onclick = () => openContractDrawer(p);
+
+  const cmpBtn = popupEl.querySelector(`[data-cmp-id="${p.id}"]`);
+  if (cmpBtn) {
+    cmpBtn.onclick = () => {
+      toggleCompare(p.id);
+      const isSelected = state.selectedCompare.some(s => s.id === p.id);
+      cmpBtn.className = compareBtnClass(isSelected, true);
+      cmpBtn.innerHTML = compareBtnHTML(isSelected, true);
+    };
+  }
+
+  const dragHeader = popupEl.querySelector(".popup-drag-handle");
+  if (dragHeader) {
+    dragHeader.addEventListener("mousedown", e => e.stopPropagation());
+  }
+}
+
+async function loadAgencyPopupLines(p, marker, popup) {
+  const popupEl = (popup || marker.getPopup())?.getElement();
+  if (!popupEl) return;
+  wirePopupActions(popupEl, p);
+
+  const listEl = popupEl.querySelector(`#pop-lines-${p.id}`);
+  if (!listEl) return;
+
+  const qs = filterParams(false).toString();
+  const cacheKey = `agency:${p.id}:${qs}`;
+
+  const renderRows = rows => {
+    if (!rows.length) {
+      listEl.innerHTML = `<p class="text-xs text-slate-400 py-2">No contracts to show.</p>`;
+      return;
+    }
+    listEl.innerHTML = rows.map(c => {
+      const pub = formatDate(c.published);
+      const subParts = [
+        c.awardee ? `Supplier: ${smartCase(c.awardee)}` : "",
+        pub ? `Published ${pub}` : ""
+      ].filter(Boolean).join(" · ");
+      return `
+        <div class="py-2 border-b border-slate-100 dark:border-slate-800 last:border-none">
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <div class="flex items-center gap-1 flex-wrap">${refBadgesHTML(c.bid_ref, c.award_id)}</div>
+            <span class="text-xs font-bold text-slate-900 dark:text-white shrink-0">${pesoShort(c.abc)}</span>
+          </div>
+          <p class="text-xs font-medium text-slate-800 dark:text-slate-200 line-clamp-2">${esc(smartCase(c.title || c.bid_ref))}</p>
+          ${subParts ? `<p class="text-[10px] text-slate-500 dark:text-slate-400 mt-1">${esc(subParts)}</p>` : ""}
+        </div>`;
+    }).join("") +
+    (p.contracts > rows.length
+      ? `<p class="text-[10px] text-slate-400 pt-1.5">Showing ${rows.length} of ${num(p.contracts)} contracts</p>`
+      : "");
+  };
+
+  if (popupContractsCache[cacheKey]) {
+    renderRows(popupContractsCache[cacheKey]);
+    return;
+  }
+
+  if (activePopupAbort) activePopupAbort.abort();
+  const controller = new AbortController();
+  activePopupAbort = controller;
+
+  try {
+    const res = await fetch(`/api/pins/${p.id}/contracts?limit=10&${qs}`, { signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const rows = await res.json();
+    popupContractsCache[cacheKey] = rows;
+    renderRows(rows);
+    if (marker.isPopupOpen()) {
+      centerPopupOnMap(marker, popup || marker.getPopup(), marker._targetZoom || map.getZoom());
+    }
+  } catch (err) {
+    if (err?.name === "AbortError") return;
+    listEl.innerHTML = `<p class="text-xs text-rose-500 py-2">Could not load contracts.</p>`;
+  }
+}
+
+async function loadItemPopupLines(p, marker, popup, itemQ) {
+  const popupEl = (popup || marker.getPopup())?.getElement();
+  if (!popupEl) return;
+  wirePopupActions(popupEl, p);
+
+  const listEl = popupEl.querySelector(`#pop-lines-${p.id}`);
+  if (!listEl) return;
+
+  const qs = filterParams(true).toString();
+  const cacheKey = `item:${itemQ}:${p.id}:${qs}`;
+
+  const renderLines = lines => {
+    if (!lines.length) {
+      listEl.innerHTML = `<p class="text-xs text-slate-400 py-2">No matching items to show.</p>`;
+      return;
+    }
+    listEl.innerHTML = lines.slice(0, 6).map(l => {
+      const priceVal = l.comparable ? l.unit_budget : l.item_budget;
+      const pub = formatDate(l.published);
+      const qtyStr = l.quantity != null ? `${num(l.quantity)} ${esc(l.uom || "")}`.trim() : "";
+      const meta = [qtyStr, pub ? `Published ${pub}` : ""].filter(Boolean).join(" · ");
+      return `
+        <div class="py-2 border-b border-slate-100 dark:border-slate-800 last:border-none">
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <div class="flex items-center gap-1 flex-wrap">${refBadgesHTML(l.bid_ref, l.award_id)}</div>
+            <span class="text-xs font-bold text-slate-900 dark:text-white shrink-0">${peso(priceVal)}</span>
+          </div>
+          <p class="text-xs font-medium text-slate-800 dark:text-slate-200 line-clamp-2">${esc(smartCase(l.item || l.item_name || "Item"))}</p>
+          <div class="flex items-center justify-between gap-2 mt-1 text-[10px]">
+            <span class="text-slate-500 dark:text-slate-400 truncate">${esc(meta)}</span>
+            ${basisBadgeHTML(l)}
+          </div>
+        </div>`;
+    }).join("") +
+    (lines.length > 6 ? `<p class="text-[10px] text-slate-400 pt-1.5">Showing 6 of ${lines.length} matching lines</p>` : "");
+  };
+
+  if (popupContractsCache[cacheKey]) {
+    renderLines(popupContractsCache[cacheKey]);
+    return;
+  }
+
+  if (activePopupAbort) activePopupAbort.abort();
+  const controller = new AbortController();
+  activePopupAbort = controller;
+
+  try {
+    const res = await fetch(`/api/items/compare?q=${encodeURIComponent(itemQ)}&a=${p.id}&b=0&${qs}`, {
+      signal: controller.signal
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const lines = data?.a?.lines || [];
+    popupContractsCache[cacheKey] = lines;
+    renderLines(lines);
+    if (marker.isPopupOpen()) {
+      centerPopupOnMap(marker, popup || marker.getPopup(), marker._targetZoom || map.getZoom());
+    }
+  } catch (err) {
+    if (err?.name === "AbortError") return;
+    listEl.innerHTML = `<p class="text-xs text-rose-500 py-2">Could not load item lines.</p>`;
+  }
+}
+
+function renderMapAndRail(data, isItemMode, itemQ = "") {
+  const features = data?.features || [];
+  lastFeatures = features;
+  lastIsItemMode = isItemMode;
+  lastItemQuery = itemQ;
+
+  propsById = {};
+  featureById = {};
+  const bounds = [];
+  features.forEach(f => {
+    const p = f.properties;
+    propsById[p.id] = p;
+    featureById[p.id] = f;
+    const [lon, lat] = f.geometry?.coordinates || [];
+    if (lat != null && lon != null) bounds.push([lat, lon]);
+  });
+
+  if (!state.sortExplicit) {
+    state.sortBy = "price";
+    state.sortDirs.price = isItemMode ? "asc" : "desc";
+  }
+
+  if (fitNext && bounds.length) {
+    fitNext = false;
+    const latLngBounds = L.latLngBounds(bounds).pad(0.08);
+    // Zoom directly into pins if a specific location filter is applied
+    if (state.region || state.province || state.city) {
+      const targetZoom = Math.max(REGION_CLUSTER_MAX_ZOOM + 1, Math.min(13, map.getBoundsZoom(latLngBounds)));
+      map.setView(latLngBounds.getCenter(), targetZoom);
+    } else {
+      map.fitBounds(latLngBounds, { maxZoom: 13 });
+    }
+  } else {
+    fitNext = false;
+  }
+
+  renderMapMarkers();
+
+  setHidden("truncatedBanner", !(isItemMode && data?.truncated));
+  if (isItemMode) {
+    setText("railKicker", "Item Search Matches");
+    setText("railHeadline", `${num(features.length)} location${features.length === 1 ? "" : "s"} for “${itemQ}”`);
+    renderBenchmarkSummary(data?.summary);
+  } else {
+    setText("railKicker", state.search.trim() ? "Agency Search Matches" : "Agency Locations");
+    setText("railHeadline", `${num(features.length)} location${features.length === 1 ? "" : "s"} found`);
+    setHidden("benchmarkSection", true);
+    lastSummaryData = null;
+  }
+
+  renderLocationCards();
+  renderCompareDock();
+}
+
+// =========================================================================
+// 7. Data Fetching (Agencies, Items, Suggest)
+// =========================================================================
+const ICT_VOCAB = [
+  "laptop", "notebook", "desktop", "computer", "printer", "monitor", "server",
+  "software", "projector", "scanner", "photocopier", "router", "switch",
+  "camera", "cctv", "ups", "tablet", "keyboard", "mouse", "headset",
+  "microphone", "television", "flash drive", "hard drive", "ssd", "antivirus",
+  "generator", "toner", "ink", "internet", "cellphone", "drone"
+];
+
+function levenshtein(a, b) {
+  const m = a.length;
+  const n = b.length;
+  if (!m) return n;
+  if (!n) return m;
+  const dp = Array.from({ length: m + 1 }, (_, i) => i);
+  for (let j = 1; j <= n; j++) {
+    let prev = dp[0];
+    dp[0] = j;
+    for (let i = 1; i <= m; i++) {
+      const tmp = dp[i];
+      dp[i] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[i], dp[i - 1]);
+      prev = tmp;
+    }
+  }
+  return dp[m];
+}
+
+function updateDidYouMean(rawSearch, suggestCandidates = [], resultCount = 0) {
+  const q = String(rawSearch || "").trim();
+  const ql = q.toLowerCase();
+  if (ql.length < 2 || isReferenceSearch(q) || q.includes(",")) {
+    activeDidYouMean = "";
+    setHidden("didYouMeanBar", true);
+    requestAnimationFrame(syncMapControlOffset);
+    return;
+  }
+
+  const agencyNames = (FILTERS?.agencies || []).map(a => a.name).filter(Boolean);
+  const pool = [...new Set([...ICT_VOCAB, ...loadRecentSearches(), ...suggestCandidates, ...agencyNames])];
+
+  // If query is already an exact match (or has results and matches a known word cleanly), hide
+  if (pool.some(w => w.toLowerCase() === ql)) {
+    activeDidYouMean = "";
+    setHidden("didYouMeanBar", true);
+    requestAnimationFrame(syncMapControlOffset);
+    return;
+  }
+
+  let best = "";
+  let bestScore = Infinity;
+
+  for (const cand of pool) {
+    const cl = String(cand).toLowerCase();
+    if (!cl || cl === ql) continue;
+    // Partial prefix match (e.g. "lapt" -> "laptop", "dili" -> "Diliman")
+    if (ql.length >= 3 && cl.startsWith(ql) && cl.length > ql.length) {
+      const score = 0.5 + (cl.length - ql.length) * 0.05;
+      if (score < bestScore) {
+        bestScore = score;
+        best = cand;
+      }
+      continue;
+    }
+    // Typo match (e.g. "laptpo" -> "laptop", "printr" -> "printer")
+    const maxDist = ql.length <= 4 ? 1 : 2;
+    const d = levenshtein(ql, cl);
+    if (d <= maxDist && d < bestScore) {
+      bestScore = d;
+      best = cand;
+    }
+  }
+
+  if (best && (resultCount === 0 || bestScore <= 2)) {
+    activeDidYouMean = best;
+    setText("didYouMeanBtn", smartCase(best));
+    setHidden("didYouMeanBar", false);
+  } else {
+    activeDidYouMean = "";
+    setHidden("didYouMeanBar", true);
+  }
+  requestAnimationFrame(syncMapControlOffset);
+}
+
+async function refresh(commit = false) {
+  saveFilterState();
+
+  const rawSearch = state.search.trim();
+  const mode = rawSearch ? `search:${rawSearch}` : "agency";
+  if (mode !== lastMode) {
+    fitNext = true;
+    lastMode = mode;
+  }
+
+  if (activeRefreshAbort) activeRefreshAbort.abort();
+  const controller = new AbortController();
+  activeRefreshAbort = controller;
+
+  try {
+    if (!rawSearch) {
+      lastSearchHadResults = false;
+      updateDidYouMean("", [], 0);
+      const params = filterParams(false);
+      const res = await fetch(`/api/pins?${params.toString()}`, { signal: controller.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      renderMapAndRail(data, false, "");
+      return;
+    }
+
+    if (rawSearch.length < 2) {
+      lastSearchHadResults = false;
+      updateDidYouMean("", [], 0);
+      syncModeAndLegend(false, rawSearch);
+      setText("railKicker", "Search");
+      setText("railHeadline", "Type at least 2 characters…");
+      setHidden("benchmarkSection", true);
+      setHidden("truncatedBanner", true);
+      return;
+    }
+
+    const itemParams = filterParams(true);
+    const itemRes = await fetch(
+      `/api/items/pins?q=${encodeURIComponent(rawSearch)}&${itemParams.toString()}`,
+      { signal: controller.signal }
+    );
+    if (!itemRes.ok) throw new Error(`HTTP ${itemRes.status}`);
+    const itemData = await itemRes.json();
+
+    const ql = rawSearch.toLowerCase();
+    const matchesKnownAgency = Boolean(
+      FILTERS?.agencies?.some(a => (a.name || "").toLowerCase().includes(ql))
+    );
+    if ((itemData.features || []).length === 0 && matchesKnownAgency) {
+      const agencyParams = filterParams(false);
+      agencyParams.set("q", rawSearch);
+      const agencyRes = await fetch(`/api/pins?${agencyParams.toString()}`, { signal: controller.signal });
+      if (agencyRes.ok) {
+        const agencyData = await agencyRes.json();
+        const agencyCount = (agencyData.features || []).length;
+        if (agencyCount > 0) {
+          lastSearchHadResults = true;
+          updateDidYouMean(rawSearch, [], agencyCount);
+          if (commit) recordRecentSearch(rawSearch);
+          renderMapAndRail(agencyData, false, rawSearch);
+          return;
+        }
+      }
+    }
+
+    const itemCount = (itemData.features || []).length;
+    lastSearchHadResults = itemCount > 0;
+    updateDidYouMean(rawSearch, currentSuggestions.map(s => s.value), itemCount);
+    if (commit && itemCount > 0) {
+      recordRecentSearch(rawSearch);
+    }
+    renderMapAndRail(itemData, true, rawSearch);
+  } catch (err) {
+    if (err?.name === "AbortError") return;
+    console.error("Refresh failed:", err);
+    setText("railKicker", "Connection Error");
+    setText("railHeadline", "Could not load records");
+    setHidden("benchmarkSection", true);
+    setHTML("locationList", `
+      <div class="rounded-2xl border border-rose-200 dark:border-rose-500/30 bg-rose-50/70 dark:bg-rose-500/10 p-4 text-xs text-rose-700 dark:text-rose-300">
+        Could not reach the FastAPI server. Check that it is running and try again.
+      </div>
+    `);
+  }
+}
+
+const later = () => {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => refresh(false), 320);
+};
+
+// =========================================================================
+// 8. Typeahead Autocomplete (/api/items/suggest + Agency Suggestions)
+// =========================================================================
+let activeSuggestIdx = -1;
+let currentSuggestions = [];
+
+function closeSuggestions() {
+  const ul = $("searchSuggestions");
+  if (!ul) return;
+  ul.hidden = true;
+  ul.innerHTML = "";
+  activeSuggestIdx = -1;
+  currentSuggestions = [];
+}
+
+function selectSuggestion(value) {
+  state.search = value;
+  setVal("omniSearch", value);
+  setHidden("clearSearchBtn", !value);
+  syncQuickChips();
+  closeSuggestions();
+  clearTimeout(commitTimer);
+  clearTimeout(refreshTimer);
+  refresh(true);
+}
+
+function highlightSuggestion(idx) {
+  const ul = $("searchSuggestions");
+  if (!ul) return;
+  const items = ul.querySelectorAll(".suggest-item");
+  items.forEach((el, i) => el.classList.toggle("is-active", i === idx));
+  activeSuggestIdx = idx;
+}
+
+async function fetchSuggestions(q) {
+  if (activeSuggestAbort) activeSuggestAbort.abort();
+  const controller = new AbortController();
+  activeSuggestAbort = controller;
+
+  try {
+    const res = await fetch(`/api/items/suggest?q=${encodeURIComponent(q)}`, { signal: controller.signal });
+    const itemSuggestions = res.ok ? await res.json() : [];
+
+    const ql = q.toLowerCase();
+    const agencyMatches = (FILTERS?.agencies || [])
+      .map(a => a.name)
+      .filter(name => name && name.toLowerCase().includes(ql))
+      .slice(0, 3);
+
+    const seen = new Set();
+    const merged = [];
+    itemSuggestions.forEach(s => {
+      const k = String(s).toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        merged.push({ value: s, kind: "Item / Ref" });
+      }
+    });
+    agencyMatches.forEach(name => {
+      const k = name.toLowerCase();
+      if (!seen.has(k)) {
+        seen.add(k);
+        merged.push({ value: name, kind: "Agency" });
+      }
+    });
+
+    currentSuggestions = merged.slice(0, 10);
+    updateDidYouMean(q, currentSuggestions.map(s => s.value), lastFeatures.length);
+    const ul = $("searchSuggestions");
+    if (!ul || !currentSuggestions.length || document.activeElement !== $("omniSearch")) {
+      closeSuggestions();
+      return;
+    }
+
+    ul.innerHTML = currentSuggestions.map((s, idx) => `
+      <li role="option" data-idx="${idx}"
+        class="suggest-item flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs cursor-pointer text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition">
+        <span class="truncate font-medium">${esc(smartCase(s.value))}</span>
+        <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 shrink-0">${esc(s.kind)}</span>
+      </li>
+    `).join("");
+    activeSuggestIdx = -1;
+    ul.hidden = false;
+
+    ul.querySelectorAll(".suggest-item").forEach(li => {
+      li.addEventListener("mousedown", e => {
+        e.preventDefault();
+        const item = currentSuggestions[Number(li.dataset.idx)];
+        if (item) selectSuggestion(item.value);
+      });
+      li.addEventListener("mouseenter", () => highlightSuggestion(Number(li.dataset.idx)));
+    });
+  } catch (err) {
+    if (err?.name !== "AbortError") closeSuggestions();
+  }
+}
+
+// =========================================================================
+// 9. Slide-Over Contract Drawer (/api/pins/{id}/contracts?details=1)
+// =========================================================================
+async function fetchAllContracts(id) {
+  const all = [];
+  const qs = filterParams(false).toString();
+  for (let offset = 0; offset < 20000; offset += 200) {
+    const res = await fetch(`/api/pins/${id}/contracts?limit=200&offset=${offset}&details=1&${qs}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const rows = await res.json();
+    all.push(...rows);
+    if (rows.length < 200) break;
+  }
+  return all;
+}
+
+function renderDrawerContractCard(c) {
+  const pub = formatDate(c.published);
+  const metaParts = [
+    c.awardee ? `<strong>Supplier:</strong> ${esc(smartCase(c.awardee))}` : "",
+    pub ? `<span class="text-slate-500 dark:text-slate-400">Published ${esc(pub)}</span>` : ""
+  ].filter(Boolean).join(" · ");
+
+  const items = c.items || [];
+  const itemsTable = items.length
+    ? `<div class="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+        <table class="table-fixed w-full text-left border-collapse text-xs">
+          <colgroup>
+            <col />
+            <col class="w-[88px] sm:w-[116px]" />
+            <col class="w-[124px] sm:w-[152px]" />
+          </colgroup>
+          <thead>
+            <tr class="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-[11px] font-medium text-slate-500">
+              <th class="py-2 px-3">Item Details</th>
+              <th class="py-2 px-3 text-right">Qty</th>
+              <th class="py-2 px-3 text-right">Indicative Budget</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+            ${items.map(it => {
+              const unitOrLot = it.comparable ? it.unit_budget : it.item_budget;
+              const sub = itemSubLabel(it);
+              return `
+                <tr class="align-top">
+                  <td class="py-2.5 px-3 break-words">
+                    <div class="font-medium text-slate-900 dark:text-white leading-snug break-words">${esc(smartCase(it.item || it.item_name || c.title || "Item line"))}</div>
+                    ${sub ? `<div class="text-[11px] text-slate-400 mt-0.5 break-words">${esc(smartCase(sub))}</div>` : ""}
+                  </td>
+                  <td class="py-2.5 px-3 text-right font-sans tabular-nums text-slate-700 dark:text-slate-300 break-words">${num(it.quantity)} ${esc(it.uom || "")}</td>
+                  <td class="py-2.5 px-3 text-right tabular-nums">
+                    <div class="font-semibold text-slate-900 dark:text-white whitespace-nowrap">${peso(unitOrLot)}</div>
+                    <div class="mt-0.5">${basisBadgeHTML(it)}</div>
+                  </td>
+                </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>`
+    : `<p class="text-xs text-slate-500 dark:text-slate-400 italic">No item lines recorded for this contract.</p>`;
+
+  return `
+    <article class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-4 space-y-3">
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div class="flex items-center gap-1.5 flex-wrap">
+          ${refBadgesHTML(c.bid_ref, c.award_id, "text-xs px-2 py-0.5 rounded-lg")}
+        </div>
+        <div class="text-right tabular-nums">
+          <span class="text-sm font-semibold text-slate-900 dark:text-white">${peso(c.abc)}</span>
+          <span class="block text-[10px] text-slate-400">${c.derived ? "Derived from items" : "Contract ABC"}</span>
+        </div>
+      </div>
+
+      <div>
+        <h3 class="text-sm font-semibold text-slate-900 dark:text-white leading-snug break-words">${esc(smartCase(c.title || c.bid_ref))}</h3>
+        ${metaParts ? `<p class="text-xs text-slate-600 dark:text-slate-300 mt-1">${metaParts}</p>` : ""}
+      </div>
+
+      ${itemsTable}
+    </article>`;
+}
+
+function renderDrawerByYear(rows) {
+  const byYear = new Map();
+  rows.forEach(c => {
+    const m = /^(\d{4})/.exec(String(c.published || ""));
+    const year = m ? m[1] : "Undated";
+    if (!byYear.has(year)) byYear.set(year, []);
+    byYear.get(year).push(c);
+  });
+
+  return [...byYear.entries()]
+    .sort((a, b) => a[0] === "Undated" ? 1 : b[0] === "Undated" ? -1 : Number(b[0]) - Number(a[0]))
+    .map(([year, items]) => `
+      <details open class="group space-y-3">
+        <summary class="flex items-center justify-between cursor-pointer py-1.5 px-3 rounded-xl bg-slate-100/80 dark:bg-slate-800/80 text-xs font-bold text-slate-700 dark:text-slate-200 list-none select-none">
+          <span>${esc(year)}</span>
+          <span class="flex items-center gap-2 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+            <span>${num(items.length)} contract${items.length === 1 ? "" : "s"}</span>
+            <svg class="w-3.5 h-3.5 transition-transform group-open:rotate-180" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </span>
+        </summary>
+        <div class="space-y-4">${items.map(renderDrawerContractCard).join("")}</div>
+      </details>
+    `).join("");
+}
+
+async function openContractDrawer(p) {
+  if (!p) return;
+  const drawer = $("contractDrawer");
+  if (!drawer) return;
+
+  const id = Number(p.id);
+  const key = `${id}:${filterParams(false).toString()}`;
+  const token = `${key}:${Date.now()}`;
+
+  drawer.dataset.token = token;
+  setText("drawerTitle", smartCase(p.entities) || "Procuring Entity");
+  setText("drawerAddress", p.address || "No address listed");
+  setText("drawerSummaryCount", "Loading contracts…");
+  setHTML("drawerBody", `<div class="py-12 text-center text-xs text-slate-500 dark:text-slate-400">Loading contracts and item lines…</div>`);
+
+  setHidden("compareModal", true);
+  setHidden("drawerBackdrop", false);
+  drawer.hidden = false;
+  $("closeDrawerBtn")?.focus();
+
+  try {
+    let rows = contractDrawerCache[key];
+    if (!rows) {
+      rows = await fetchAllContracts(id);
+      contractDrawerCache[key] = rows;
+    }
+    if (drawer.dataset.token !== token) return;
+
+    setText("drawerSummaryCount", `${num(rows.length)} contract${rows.length === 1 ? "" : "s"} recorded`);
+    setHTML("drawerBody", rows.length
+      ? renderDrawerByYear(rows)
+      : `<p class="text-center py-12 text-xs text-slate-500 dark:text-slate-400">No contracts match the active filters.</p>`);
+  } catch {
+    if (drawer.dataset.token !== token) return;
+    setText("drawerSummaryCount", "Error");
+    setHTML("drawerBody", `<p class="text-center py-12 text-xs text-rose-500">Could not load contracts. Please try again.</p>`);
+  }
+}
+
+function closeContractDrawer() {
+  setHidden("drawerBackdrop", true);
+  const drawer = $("contractDrawer");
+  if (drawer) {
+    drawer.hidden = true;
+    drawer.dataset.token = "";
+  }
+}
+
+// =========================================================================
+// 10. Compare Dock & Side-by-Side Comparison Modal (/api/items/compare)
+// =========================================================================
+function toggleCompare(id) {
+  const locId = Number(id);
+  const p = propsById[locId];
+  const idx = state.selectedCompare.findIndex(s => s.id === locId);
+  if (idx >= 0) {
+    state.selectedCompare.splice(idx, 1);
+  } else {
+    if (!p) return;
+    if (state.selectedCompare.length >= 2) state.selectedCompare.shift();
+    state.selectedCompare.push({ id: p.id, entities: p.entities });
+    state.dockExpanded = true;
+  }
+  syncLocationCompareButtons();
+  renderCompareDock();
+}
+
+function setCompareSlot(slotIdx, p) {
+  if (!p) return;
+  if (state.selectedCompare.some(s => s.id === p.id)) return;
+  const next = [...state.selectedCompare];
+  next[slotIdx] = { id: p.id, entities: p.entities };
+  state.selectedCompare = next.filter(Boolean).slice(0, 2);
+  state.dockExpanded = true;
+  syncLocationCompareButtons();
+  renderCompareDock();
+}
+
+function syncLocationCompareButtons() {
+  document.querySelectorAll("[data-compare-id]").forEach(btn => {
+    const id = Number(btn.dataset.compareId);
+    const inCompare = state.selectedCompare.some(s => s.id === id);
+    btn.className = compareBtnClass(inCompare, false);
+    btn.innerHTML = compareBtnHTML(inCompare, false);
+  });
+  document.querySelectorAll("[data-cmp-id]").forEach(btn => {
+    const id = Number(btn.dataset.cmpId);
+    const inCompare = state.selectedCompare.some(s => s.id === id);
+    btn.className = compareBtnClass(inCompare, true);
+    btn.innerHTML = compareBtnHTML(inCompare, true);
+  });
+}
+
+function renderCompareDock() {
+  const count = state.selectedCompare.length;
+  setText("dockCount", `(${count})`);
+  setHidden("clearCompareBtn", count === 0);
+  setHidden("dockBody", !state.dockExpanded);
+  $("dockHeader")?.setAttribute("aria-expanded", String(state.dockExpanded));
+  const arrow = $("dockArrow");
+  if (arrow) {
+    arrow.style.transform = state.dockExpanded ? "rotate(180deg)" : "rotate(0deg)";
+  }
+  const launchBtn = $("launchCompareBtn");
+  if (launchBtn) launchBtn.disabled = count < 2;
+
+  [0, 1].forEach(i => {
+    const slotEl = $(i === 0 ? "slotA" : "slotB");
+    if (!slotEl) return;
+    const entry = state.selectedCompare[i];
+    if (entry) {
+      slotEl.className = "tray-slot rounded-xl border border-blue-400/70 bg-blue-50/60 dark:bg-blue-500/10 p-2.5 text-left transition cursor-pointer";
+      slotEl.innerHTML = `
+        <div class="flex items-center justify-between gap-1">
+          <span class="text-[10px] font-bold uppercase text-blue-600 dark:text-blue-400">Slot ${i === 0 ? "A" : "B"}</span>
+          <span class="text-xs font-bold text-slate-400 hover:text-rose-500" aria-hidden="true">×</span>
+        </div>
+        <p class="text-xs font-bold text-slate-900 dark:text-white truncate mt-0.5">${esc(smartCase(entry.entities))}</p>
+      `;
+      slotEl.onclick = () => {
+        state.selectedCompare.splice(i, 1);
+        syncLocationCompareButtons();
+        renderCompareDock();
+      };
+    } else {
+      slotEl.className = "tray-slot rounded-xl border border-dashed border-slate-300 dark:border-slate-600 p-2.5 text-left transition";
+      slotEl.innerHTML = `
+        <span class="text-[10px] font-semibold uppercase text-slate-400 block">Slot ${i === 0 ? "A" : "B"}</span>
+        <span class="text-[11px] text-slate-500 dark:text-slate-400 truncate block">Drop or + Compare</span>
+      `;
+      slotEl.onclick = null;
+    }
+  });
+  if (state.mobileRailCollapsed && window.innerWidth < 1024) {
+    requestAnimationFrame(() => {
+      syncMobileBottomStack();
+      map.invalidateSize();
+    });
+  }
+}
+
+async function openComparisonModal() {
+  if (state.selectedCompare.length < 2) return;
+  const modal = $("compareModal");
+  if (!modal) return;
+
+  const selA = state.selectedCompare[0];
+  const selB = state.selectedCompare[1];
+  const itemQ = state.search.trim();
+
+  setText(
+    "compareModalTitle",
+    itemQ.length >= 2
+      ? `Comparing “${smartCase(itemQ)}” Across 2 Locations`
+      : "Side-by-Side Agency Comparison"
+  );
+  setHTML("compareModalBody", `<div class="py-12 text-center text-xs text-slate-500 dark:text-slate-400">Loading comparison data…</div>`);
+  modal.hidden = false;
+
+  try {
+    let A, B;
+    if (itemQ.length >= 2) {
+      const qs = filterParams(true).toString();
+      const res = await fetch(`/api/items/compare?q=${encodeURIComponent(itemQ)}&a=${selA.id}&b=${selB.id}&${qs}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const d = await res.json();
+      A = d.a;
+      B = d.b;
+    } else {
+      const qs = filterParams(false).toString();
+      const [resA, resB] = await Promise.all([
+        fetch(`/api/pins/${selA.id}/contracts?limit=30&details=1&${qs}`),
+        fetch(`/api/pins/${selB.id}/contracts?limit=30&details=1&${qs}`)
+      ]);
+      if (!resA.ok || !resB.ok) throw new Error("Failed loading agency contracts");
+      const [contractsA, contractsB] = await Promise.all([resA.json(), resB.json()]);
+
+      const toAgencyCol = (sel, contracts) => {
+        const p = propsById[sel.id] || {};
+        const lines = contracts.flatMap(c => (c.items || []).map(it => ({
+          ...it,
+          bid_ref: c.bid_ref,
+          award_id: c.award_id,
+          awardee: c.awardee,
+          published: c.published
+        })));
+        const unitVals = lines.filter(l => l.comparable && l.unit_budget > 0).map(l => l.unit_budget);
+        const lotVals = lines.filter(l => !l.comparable && l.item_budget != null).map(l => l.item_budget);
+        return {
+          address_id: sel.id,
+          address: p.address || "",
+          entities: [sel.entities],
+          total_abc: contracts.reduce((sum, c) => sum + (Number(c.abc) || 0), 0),
+          n_items: lines.length,
+          n_comparable: unitVals.length,
+          n_lots: lotVals.length,
+          min_unit: unitVals.length ? Math.min(...unitVals) : null,
+          median_unit: median(unitVals),
+          max_unit: unitVals.length ? Math.max(...unitVals) : null,
+          lot_min: lotVals.length ? Math.min(...lotVals) : null,
+          lot_median: median(lotVals),
+          lot_max: lotVals.length ? Math.max(...lotVals) : null,
+          lines
+        };
+      };
+
+      A = toAgencyCol(selA, contractsA);
+      B = toAgencyCol(selB, contractsB);
+    }
+
+    const headlineMetric = X => {
+      if (itemQ.length >= 2) {
+        if (X.n_comparable) return { label: "Median Unit Est.", val: X.median_unit };
+        if (X.n_lots) return { label: "Median Whole Lot", val: X.lot_median };
+        return { label: "No Ranked Price", val: null };
+      }
+      return { label: "Total Contract ABC", val: X.total_abc };
+    };
+
+    const mA = headlineMetric(A);
+    const mB = headlineMetric(B);
+
+    const renderCol = (slotLetter, X, myMetric, otherMetric) => {
+      const cheaper = myMetric.val != null && otherMetric.val != null && myMetric.val < otherMetric.val;
+      const titleName = smartCase((X.entities || []).join("; ")) || `Location ${slotLetter}`;
+      const lines = X.lines || [];
+
+      const statsStrip = X.n_comparable
+        ? `<div class="grid grid-cols-3 gap-2 text-center">
+             <div class="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 p-2">
+               <span class="text-[10px] text-slate-400 block">Lowest</span>
+               <strong class="text-xs font-bold text-slate-900 dark:text-white">${pesoShort(X.min_unit)}</strong>
+             </div>
+             <div class="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 p-2">
+               <span class="text-[10px] text-slate-400 block">Median</span>
+               <strong class="text-xs font-bold text-slate-900 dark:text-white">${pesoShort(X.median_unit)}</strong>
+             </div>
+             <div class="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 p-2">
+               <span class="text-[10px] text-slate-400 block">Highest</span>
+               <strong class="text-xs font-bold text-slate-900 dark:text-white">${pesoShort(X.max_unit)}</strong>
+             </div>
+           </div>`
+        : "";
+
+      return `
+        <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-4 flex flex-col md:min-h-0 md:overflow-hidden">
+          <!-- Locked Summary Header -->
+          <div class="shrink-0 space-y-3 pb-3 border-b border-slate-200/70 dark:border-slate-700/70">
+            <div class="flex items-start gap-2.5">
+              <span class="w-7 h-7 rounded-xl bg-blue-600 text-white font-semibold text-xs flex items-center justify-center shrink-0">${slotLetter}</span>
+              <div class="min-w-0">
+                <h3 class="text-sm font-semibold text-slate-900 dark:text-white leading-snug">${esc(titleName)}</h3>
+                <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">${esc(X.address || "No address listed")}</p>
+              </div>
+            </div>
+
+            <div class="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 p-3 flex items-center justify-between gap-2">
+              <span class="text-xs text-slate-500 dark:text-slate-400">${esc(myMetric.label)}</span>
+              <span class="text-sm font-semibold ${cheaper ? "text-emerald-600 dark:text-emerald-400" : "text-slate-900 dark:text-white"}">
+                ${peso(myMetric.val)} ${cheaper ? `<span class="text-[10px] font-semibold uppercase ml-1 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/20">Lower</span>` : ""}
+              </span>
+            </div>
+
+            ${statsStrip}
+          </div>
+
+          <!-- Independently Scrollable Item Lines -->
+          <div class="flex-1 min-h-0 flex flex-col pt-3">
+            <h4 class="shrink-0 text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">Item Lines (${num(lines.length)})</h4>
+            <div class="flex-1 min-h-0 overflow-y-auto custom-scroll pr-2 space-y-2 max-h-[42vh] md:max-h-none">
+              ${lines.length ? lines.slice(0, 30).map(l => {
+                const priceVal = l.comparable ? l.unit_budget : l.item_budget;
+                const pub = formatDate(l.published);
+                const meta = [
+                  l.quantity != null ? `${num(l.quantity)} ${esc(l.uom || "")}`.trim() : "",
+                  pub ? `Published ${pub}` : ""
+                ].filter(Boolean).join(" · ");
+                const sub = itemSubLabel(l);
+                return `
+                  <div class="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 p-2.5 text-xs">
+                    <div class="flex items-center justify-between gap-2">
+                      <div class="flex items-center gap-1 flex-wrap">${refBadgesHTML(l.bid_ref, l.award_id)}</div>
+                      <strong class="text-slate-900 dark:text-white shrink-0">${peso(priceVal)}</strong>
+                    </div>
+                    <p class="font-medium text-slate-800 dark:text-slate-200 mt-1">${esc(smartCase(l.item || l.item_name || "Item line"))}</p>
+                    ${sub ? `<p class="text-[11px] text-slate-400 mt-0.5">${esc(smartCase(sub))}</p>` : ""}
+                    ${l.awardee ? `<p class="text-[10px] text-slate-500 dark:text-slate-400 mt-1">Supplier: ${esc(smartCase(l.awardee))}</p>` : ""}
+                    <div class="flex items-center justify-between gap-2 mt-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                      <span>${esc(meta)}</span>
+                      ${basisBadgeHTML(l)}
+                    </div>
+                  </div>`;
+              }).join("") : `<p class="text-xs text-slate-400 py-3">No matching item lines found.</p>`}
+            </div>
+          </div>
+        </div>`;
+    };
+
+    setHTML("compareModalBody", `
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4 md:flex-1 md:min-h-0">
+        ${renderCol("A", A, mA, mB)}
+        ${renderCol("B", B, mB, mA)}
+      </div>
+    `);
+  } catch (err) {
+    console.error("Compare failed:", err);
+    setHTML("compareModalBody", `<p class="text-center py-12 text-xs text-rose-500">Could not load comparison data. Please try again.</p>`);
+  }
+}
+
+// =========================================================================
+// 11. Filter Popover / Drawer Helpers & Event Listeners
+// =========================================================================
+function setFilterPopoverOpen(open) {
+  const pop = $("filterPopover");
+  const topLeft = $("top-left");
+  const backdrop = $("filterBackdrop");
+  if (!pop) return;
+  pop.hidden = !open;
+  if (backdrop) backdrop.hidden = !open;
+  if (topLeft) topLeft.classList.toggle("has-filter-open", open);
+  document.body?.classList?.toggle("filter-modal-open", open);
+  $("filterToggleBtn")?.setAttribute("aria-expanded", String(open));
+}
+
+onId("omniSearch", "input", e => {
+  state.search = e.target.value;
+  setHidden("clearSearchBtn", !state.search);
+  syncQuickChips();
+  later();
+
+  clearTimeout(commitTimer);
+  const q = state.search.trim();
+  if (q.length < 2) {
+    updateDidYouMean("", [], 0);
+    closeSuggestions();
+    return;
+  }
+
+  commitTimer = setTimeout(() => {
+    if (state.search.trim() === q && lastSearchHadResults && !activeDidYouMean) {
+      recordRecentSearch(q);
+    }
+  }, 1800);
+
+  clearTimeout(suggestTimer);
+  suggestTimer = setTimeout(() => fetchSuggestions(q), 200);
+});
+
+onId("didYouMeanBtn", "click", () => {
+  if (!activeDidYouMean) return;
+  selectSuggestion(activeDidYouMean);
+});
+
+onId("omniSearch", "keydown", e => {
+  const ul = $("searchSuggestions");
+  if (!ul || ul.hidden) {
+    if (e.key === "Enter") {
+      clearTimeout(commitTimer);
+      clearTimeout(refreshTimer);
+      refresh(true);
+    }
+    return;
+  }
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    if (currentSuggestions.length) highlightSuggestion((activeSuggestIdx + 1) % currentSuggestions.length);
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    if (currentSuggestions.length) highlightSuggestion((activeSuggestIdx - 1 + currentSuggestions.length) % currentSuggestions.length);
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    if (activeSuggestIdx >= 0 && currentSuggestions[activeSuggestIdx]) {
+      selectSuggestion(currentSuggestions[activeSuggestIdx].value);
+    } else {
+      closeSuggestions();
+      clearTimeout(commitTimer);
+      clearTimeout(refreshTimer);
+      refresh(true);
+    }
+  } else if (e.key === "Escape") {
+    closeSuggestions();
+  }
+});
+
+onId("omniSearch", "blur", () => {
+  setTimeout(closeSuggestions, 150);
+});
+
+onId("clearSearchBtn", "click", () => {
+  state.search = "";
+  clearTimeout(commitTimer);
+  setVal("omniSearch", "");
+  setHidden("clearSearchBtn", true);
+  syncQuickChips();
+  closeSuggestions();
+  updateDidYouMean("", [], 0);
+  refresh(false);
+  $("omniSearch")?.focus();
+});
+
+onId("filterToggleBtn", "click", () => {
+  const pop = $("filterPopover");
+  if (!pop) return;
+  setFilterPopoverOpen(pop.hidden);
+});
+
+onId("closeFilterBtn", "click", () => setFilterPopoverOpen(false));
+onId("closeFilterHeaderBtn", "click", () => setFilterPopoverOpen(false));
+onId("filterBackdrop", "click", () => setFilterPopoverOpen(false));
+
+document.addEventListener("click", e => {
+  const pop = $("filterPopover");
+  if (pop && !pop.hidden && !e.target.closest("#filterPopover") && !e.target.closest("#filterToggleBtn")) {
+    setFilterPopoverOpen(false);
+  }
+  const legend = $("legendCard");
+  if (legend && legend.classList.contains("is-open") && !e.target.closest("#legendCard")) {
+    legend.classList.remove("is-open");
+    legend.setAttribute("aria-expanded", "false");
+  }
+  if (layerControlEl && layerControlEl.classList.contains("is-open") && !e.target.closest(".leaflet-layer-bar")) {
+    closeLayerMenu();
+  }
+});
+
+onId("resetFiltersBtn", "click", () => {
+  state.region = "";
+  state.province = "";
+  state.city = "";
+  state.category = "";
+  setVal("minSlider", String(BUDGET_MIN));
+  setVal("maxSlider", String(BUDGET_MAX));
+  syncSliderUI(false);
+  populateFilterControls();
+  clearTimeout(refreshTimer);
+  refresh();
+});
+
+["fRegion", "fProvince", "fCity"].forEach(id => {
+  onId(id, "change", () => {
+    state.region = $("fRegion")?.value || "";
+    state.province = $("fProvince")?.value || "";
+    state.city = $("fCity")?.value || "";
+    if (id === "fRegion" || id === "fProvince") {
+      fitNext = true;
+    }
+    populateFilterControls();
+    later();
+  });
+});
+
+onId("fCategory", "change", e => {
+  state.category = e.target.value || "";
+  countActiveFilters();
+  later();
+});
+
+onId("minSlider", "input", () => {
+  syncSliderUI(true, "min");
+  later();
+});
+
+onId("maxSlider", "input", () => {
+  syncSliderUI(true, "max");
+  later();
+});
+
+onId("minInput", "input", e => {
+  const numVal = formatBudgetInputSmooth(e.target);
+  if (numVal == null) return;
+  const clamped = Math.min(state.maxBudget - BUDGET_MIN_GAP, Math.max(BUDGET_MIN, numVal));
+  setVal("minSlider", String(clamped));
+  syncSliderUI(false, "min", true);
+  later();
+});
+
+onId("minInput", "change", e => {
+  const raw = parseBudgetInputVal(e.target.value, BUDGET_MIN);
+  const clamped = Math.min(BUDGET_MAX - BUDGET_MIN_GAP, Math.max(BUDGET_MIN, raw));
+  setVal("minSlider", String(clamped));
+  syncSliderUI(false, "min", false);
+  later();
+});
+
+onId("minInput", "blur", e => {
+  const raw = parseBudgetInputVal(e.target.value, state.minBudget);
+  const clamped = Math.min(state.maxBudget - BUDGET_MIN_GAP, Math.max(BUDGET_MIN, raw));
+  setVal("minSlider", String(clamped));
+  syncSliderUI(false, "min", false);
+});
+
+onId("maxInput", "input", e => {
+  const numVal = formatBudgetInputSmooth(e.target);
+  if (numVal == null) return;
+  if (numVal >= state.minBudget + BUDGET_MIN_GAP) {
+    const clamped = Math.min(BUDGET_MAX, numVal);
+    setVal("maxSlider", String(clamped));
+    syncSliderUI(false, "max", true);
+    later();
+  }
+});
+
+onId("maxInput", "change", e => {
+  const raw = parseBudgetInputVal(e.target.value, BUDGET_MAX);
+  const clamped = Math.min(BUDGET_MAX, Math.max(BUDGET_MIN + BUDGET_MIN_GAP, raw));
+  setVal("maxSlider", String(clamped));
+  syncSliderUI(false, "max", false);
+  later();
+});
+
+onId("maxInput", "blur", e => {
+  const raw = parseBudgetInputVal(e.target.value, state.maxBudget);
+  const clamped = Math.min(BUDGET_MAX, Math.max(state.minBudget + BUDGET_MIN_GAP, raw));
+  setVal("maxSlider", String(clamped));
+  syncSliderUI(false, "max", false);
+});
+
+document.querySelectorAll(".budget-tick").forEach(tick => {
+  tick.addEventListener("click", () => {
+    const targetVal = Number(tick.dataset.tick);
+    const distMin = Math.abs(targetVal - state.minBudget);
+    const distMax = Math.abs(targetVal - state.maxBudget);
+    if (targetVal === 0 || (distMin <= distMax && targetVal <= state.maxBudget - BUDGET_MIN_GAP)) {
+      setVal("minSlider", String(targetVal));
+      syncSliderUI(false, "min");
+    } else {
+      setVal("maxSlider", String(Math.max(targetVal, state.minBudget + BUDGET_MIN_GAP)));
+      syncSliderUI(false, "max");
+    }
+    later();
+  });
+});
+
+// Compact Legend Button (hover/focus/click toggle)
+onId("legendCard", "click", () => {
+  const card = $("legendCard");
+  if (!card) return;
+  closeLayerMenu();
+  const open = card.classList.toggle("is-open");
+  card.setAttribute("aria-expanded", String(open));
+  if (!open) card.blur();
+});
+
+onId("legendCard", "keydown", e => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    const card = $("legendCard");
+    if (!card) return;
+    const open = card.classList.toggle("is-open");
+    card.setAttribute("aria-expanded", String(open));
+  }
+});
+
+// Sort Toggle & Interactive Sort Pills
+onId("sortToggleBtn", "click", () => {
+  state.sortOpen = !state.sortOpen;
+  if (state.mobileRailCollapsed && state.sortOpen) {
+    setMobileRailCollapsed(false);
+  }
+  setHidden("sortBar", !state.sortOpen);
+  $("sortToggleBtn")?.setAttribute("aria-expanded", String(state.sortOpen));
+});
+
+function setMobileRailCollapsed(collapsed) {
+  state.mobileRailCollapsed = collapsed;
+  document.body?.classList?.toggle("mobile-rail-collapsed", collapsed);
+  setHidden("railContentBody", collapsed);
+  if (collapsed) {
+    setHidden("sortBar", true);
+  } else if (state.sortOpen) {
+    setHidden("sortBar", false);
+  }
+  setText("mobileRailCollapseText", collapsed ? "Show" : "Hide");
+  const chev = $("mobileRailCollapseChevron");
+  if (chev) chev.style.transform = collapsed ? "rotate(180deg)" : "rotate(0deg)";
+  $("mobileRailCollapseBtn")?.setAttribute("aria-expanded", String(!collapsed));
+  requestAnimationFrame(() => {
+    syncMobileBottomStack();
+    syncMapControlOffset();
+    map.invalidateSize();
+  });
+}
+
+onId("mobileRailCollapseBtn", "click", () => {
+  setMobileRailCollapsed(!state.mobileRailCollapsed);
+});
+
+document.querySelectorAll(".sort-pill").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const key = btn.dataset.sort;
+    state.sortExplicit = true;
+    if (state.sortBy === key) {
+      if (key === "type") {
+        state.sortDirs.type = state.sortDirs.type === "per_item" ? "whole_lot" : "per_item";
+      } else {
+        state.sortDirs[key] = state.sortDirs[key] === "asc" ? "desc" : "asc";
+      }
+    } else {
+      // Switch to key while preserving its last chosen direction/state
+      state.sortBy = key;
+    }
+    renderLocationCards();
+  });
+});
+
+// Price Summary Tabs & Focus Click Delegation
+document.querySelectorAll(".basis-tab").forEach(btn => {
+  btn.addEventListener("click", () => {
+    if (btn.disabled) return;
+    state.summaryBasis = btn.dataset.basis;
+    if (lastSummaryData) renderBenchmarkSummary(lastSummaryData);
+  });
+});
+
+onId("benchmarkSection", "click", e => {
+  const focusBtn = e.target.closest("[data-focus-id]");
+  if (focusBtn) focusLocation(Number(focusBtn.dataset.focusId));
+});
+
+// Right Rail Collapse Toggle & Location Card Events
+onId("railToggleBtn", "click", () => {
+  state.railCollapsed = !state.railCollapsed;
+  const rail = $("rightRail");
+  if (rail) rail.style.transform = state.railCollapsed ? "translateX(calc(100% + 14px))" : "translateX(0)";
+  const chevron = $("railChevron");
+  if (chevron) chevron.style.transform = state.railCollapsed ? "rotate(180deg)" : "rotate(0deg)";
+  $("railToggleBtn")?.setAttribute("aria-expanded", String(!state.railCollapsed));
+});
+
+onId("locationList", "click", e => {
+  const cmpBtn = e.target.closest("[data-compare-id]");
+  if (cmpBtn) {
+    e.stopPropagation();
+    toggleCompare(Number(cmpBtn.dataset.compareId));
+    return;
+  }
+  const card = e.target.closest(".loc-card");
+  if (card) focusLocation(Number(card.dataset.locId));
+});
+
+// Multi-Source Drag & Drop (Location Cards, Map Pins, and Popup Headers -> Compare Dock Slots)
+document.addEventListener("dragstart", e => {
+  const dragEl = e.target.closest(".loc-card, [data-drag-loc-id]");
+  if (!dragEl) return;
+  const locId = dragEl.dataset.locId || dragEl.dataset.dragLocId;
+  if (!locId) return;
+  dragEl.classList.add("dragging");
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = "copy";
+    e.dataTransfer.setData("text/plain", locId);
+  }
+  if (!state.dockExpanded) {
+    state.dockExpanded = true;
+    renderCompareDock();
+  }
+});
+
+document.addEventListener("dragend", e => {
+  const dragEl = e.target.closest(".loc-card, [data-drag-loc-id]");
+  if (dragEl) dragEl.classList.remove("dragging");
+  document.querySelectorAll(".tray-slot").forEach(s => s.classList.remove("drop-target"));
+});
+
+// Threshold-based drag from map pins (keeps normal pin clicks 100% responsive)
+let pinDragState = null;
+
+function clearPinDrag() {
+  if (!pinDragState) return;
+  if (pinDragState.ghost) pinDragState.ghost.remove();
+  document.querySelectorAll(".tray-slot").forEach(s => s.classList.remove("drop-target"));
+  map.dragging?.enable();
+  pinDragState = null;
+}
+
+document.addEventListener("pointerdown", e => {
+  if (e.button !== 0) return;
+  const wrap = e.target.closest(".map-node-wrap");
+  const pin = wrap?.querySelector("[data-pin-loc-id]") || e.target.closest("[data-pin-loc-id]");
+  if (!pin) return;
+  const locId = Number(pin.dataset.pinLocId);
+  if (!locId) return;
+  map.dragging?.disable();
+  pinDragState = { locId, startX: e.clientX, startY: e.clientY, active: false, ghost: null };
+});
+
+document.addEventListener("pointermove", e => {
+  if (!pinDragState) return;
+  const dx = e.clientX - pinDragState.startX;
+  const dy = e.clientY - pinDragState.startY;
+  if (!pinDragState.active) {
+    if (Math.hypot(dx, dy) < 10) return;
+    pinDragState.active = true;
+    suppressNextPinClick = true;
+    if (!state.dockExpanded) {
+      state.dockExpanded = true;
+      renderCompareDock();
+    }
+    const ghost = document.createElement("div");
+    ghost.className = "pin-drag-ghost";
+    ghost.textContent = smartCase(propsById[pinDragState.locId]?.entities || "Location");
+    document.body.appendChild(ghost);
+    pinDragState.ghost = ghost;
+  }
+  if (pinDragState.ghost) {
+    pinDragState.ghost.style.left = `${e.clientX}px`;
+    pinDragState.ghost.style.top = `${e.clientY}px`;
+  }
+  document.querySelectorAll(".tray-slot").forEach(s => s.classList.remove("drop-target"));
+  const under = typeof document.elementFromPoint === "function"
+    ? document.elementFromPoint(e.clientX, e.clientY)
+    : null;
+  const slot = under?.closest?.(".tray-slot");
+  if (slot) slot.classList.add("drop-target");
+});
+
+document.addEventListener("pointerup", e => {
+  if (!pinDragState) return;
+  if (pinDragState.active) {
+    const under = typeof document.elementFromPoint === "function"
+      ? document.elementFromPoint(e.clientX, e.clientY)
+      : null;
+    const slot = under?.closest?.(".tray-slot");
+    const p = propsById[pinDragState.locId];
+    if (slot && p) {
+      setCompareSlot(Number(slot.dataset.slot), p);
+    }
+    setTimeout(() => { suppressNextPinClick = false; }, 60);
+  }
+  clearPinDrag();
+});
+
+document.addEventListener("pointercancel", clearPinDrag);
+
+onId("compareDock", "dragover", () => {
+  if (!state.dockExpanded) {
+    state.dockExpanded = true;
+    renderCompareDock();
+  }
+});
+
+["slotA", "slotB"].forEach(slotId => {
+  const slot = $(slotId);
+  if (!slot) return;
+  slot.addEventListener("dragover", e => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    slot.classList.add("drop-target");
+  });
+  slot.addEventListener("dragleave", () => slot.classList.remove("drop-target"));
+  slot.addEventListener("drop", e => {
+    e.preventDefault();
+    slot.classList.remove("drop-target");
+    const locId = Number(e.dataTransfer.getData("text/plain"));
+    const p = propsById[locId];
+    if (p) setCompareSlot(Number(slot.dataset.slot), p);
+  });
+});
+
+// Compare Dock Header & Actions
+onId("dockHeader", "click", e => {
+  if (e.target.closest("#clearCompareBtn")) return;
+  state.dockExpanded = !state.dockExpanded;
+  renderCompareDock();
+});
+
+onId("dockHeader", "keydown", e => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    state.dockExpanded = !state.dockExpanded;
+    renderCompareDock();
+  }
+});
+
+onId("clearCompareBtn", "click", e => {
+  e.stopPropagation();
+  state.selectedCompare = [];
+  syncLocationCompareButtons();
+  renderCompareDock();
+});
+
+onId("launchCompareBtn", "click", openComparisonModal);
+onId("closeCompareModalBtn", "click", () => setHidden("compareModal", true));
+onId("compareModal", "click", e => {
+  if (e.target === $("compareModal")) setHidden("compareModal", true);
+});
+
+onId("closeDrawerBtn", "click", closeContractDrawer);
+onId("drawerBackdrop", "click", closeContractDrawer);
+
+// Theme Toggle Buttons
+const handleThemeToggle = () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  applyTheme(next, true);
+};
+onId("themeToggleBtn", "click", handleThemeToggle);
+onId("mobileThemeBtn", "click", handleThemeToggle);
+
+// Brand Pill Reset
+onId("brandResetBtn", "click", () => {
+  state.search = "";
+  state.region = "";
+  state.province = "";
+  state.city = "";
+  state.category = "";
+  state.sortExplicit = false;
+  setVal("omniSearch", "");
+  setHidden("clearSearchBtn", true);
+  setVal("minSlider", String(BUDGET_MIN));
+  setVal("maxSlider", String(BUDGET_MAX));
+  syncSliderUI(false);
+  populateFilterControls();
+  syncQuickChips();
+  closeSuggestions();
+  setFilterPopoverOpen(false);
+  map.closePopup();
+  resetMapView();
+  clearTimeout(refreshTimer);
+  refresh();
+});
+
+// Global Escape Shortcut
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape") return;
+  setFilterPopoverOpen(false);
+  setHidden("compareModal", true);
+  closeContractDrawer();
+  closeSuggestions();
+  closeLayerMenu();
+  const legend = $("legendCard");
+  if (legend) {
+    legend.classList.remove("is-open");
+    legend.setAttribute("aria-expanded", "false");
+  }
+});
+
+window.addEventListener("resize", () => {
+  if (window.innerWidth >= 1024 && state.mobileRailCollapsed) {
+    setMobileRailCollapsed(false);
+  }
+  syncQuickChipsFade();
+  syncMapControlOffset();
+  map.invalidateSize();
+});
+
+// =========================================================================
+// 12. Boot Sequence
+// =========================================================================
+syncSliderUI(false);
+renderQuickChips();
+renderCompareDock();
+renderSortPills();
+
+requestAnimationFrame(() => {
+  syncMapControlOffset();
+  map.invalidateSize();
+});
+window.addEventListener("load", () => {
+  syncMapControlOffset();
+  map.invalidateSize();
+}, { once: true });
+
 try {
-    const cachedFiltersRaw = sessionStorage.getItem(FILTERS_DATA_CACHE_KEY);
-    if (cachedFiltersRaw) {
-        const cachedFilters = JSON.parse(cachedFiltersRaw);
-        if (cachedFilters) {
-            FILTERS = cachedFilters;
-            fillFilters();
-            restoreFilterState();
-            if (cachedFilters.last_updated) {
-                $("last-updated").textContent = cachedFilters.last_updated;
-            }
-        }
+  const cachedRaw = sessionStorage.getItem(FILTERS_DATA_CACHE_KEY);
+  if (cachedRaw) {
+    const cached = JSON.parse(cachedRaw);
+    if (cached) {
+      FILTERS = cached;
+      buildAgencyMeta(cached);
+      populateFilterControls();
+      restoreFilterState();
     }
-} catch (e) {}
+  }
+} catch {}
 
-// Keep initial mode synced with restored search so initial refresh keeps DEFAULT_VIEW (same as Reset Zoom)
-const initialItemQ = $("item").value.trim();
-lastMode = initialItemQ ? "item:" + initialItemQ : "agency";
+lastMode = state.search.trim() ? `search:${state.search.trim()}` : "agency";
 fitNext = false;
 
-// Fetch fresh /api/filters in the background and sync
-fetch("/api/filters").then(r => r.ok ? r.json() : null)
-    .then(f => {
-        if (f) {
-            const prevSerialized = FILTERS ? JSON.stringify(FILTERS) : "";
-            const nextSerialized = JSON.stringify(f);
+fetch("/api/filters")
+  .then(r => (r.ok ? r.json() : null))
+  .then(f => {
+    if (!f) return;
+    const prevSerialized = FILTERS ? JSON.stringify(FILTERS) : "";
+    const nextSerialized = JSON.stringify(f);
 
-            FILTERS = f;
-            try { sessionStorage.setItem(FILTERS_DATA_CACHE_KEY, nextSerialized); } catch (e) {}
+    FILTERS = f;
+    buildAgencyMeta(f);
+    try { sessionStorage.setItem(FILTERS_DATA_CACHE_KEY, nextSerialized); } catch {}
 
-            if (prevSerialized !== nextSerialized) {
-                fillFilters();
-                restoreFilterState();
-            }
-
-            $("last-updated").textContent = f.last_updated || "Unknown Date";
-        }
-    })
-    .catch(() => {
-        if (!FILTERS) {
-            $("last-updated").textContent = "Offline";
-        }
-    })
-    .finally(refresh);
-
-function updateDataDate() {
-    const el = $("dataDate");
-    if (!el) return;
-
-    const today = new Date();
-    el.textContent = new Intl.DateTimeFormat("en-PH", {
-        month: "long",
-        day: "numeric",
-        year: "numeric",
-        timeZone: "Asia/Manila"
-    }).format(today);
-}
-
-updateDataDate();
+    if (prevSerialized !== nextSerialized) {
+      populateFilterControls();
+      restoreFilterState();
+    }
+  })
+  .catch(() => {
+    // Keep offline/cached state cleanly
+  })
+  .finally(() => {
+    lastMode = state.search.trim() ? `search:${state.search.trim()}` : "agency";
+    fitNext = false;
+    refresh();
+  });
