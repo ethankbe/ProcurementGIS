@@ -277,18 +277,31 @@ const DEFAULT_VIEW = {
 };
 
 const PH_BOUNDS = L.latLngBounds(
-  [-6.0, 102.0],
-  [32.0, 140.0]
+  [2.0, 113.0],
+  [23.5, 131.0]
 );
+
+const getMinZoom = () => (window.innerWidth >= 768 ? 6 : 5);
 
 const map = L.map("map", {
   center: DEFAULT_VIEW.center,
   zoom: DEFAULT_VIEW.zoom,
-  minZoom: 5,
+  minZoom: getMinZoom(),
   maxZoom: 19,
   maxBounds: PH_BOUNDS,
-  maxBoundsViscosity: 0.85
+  maxBoundsViscosity: 1.0
 });
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+
+const TILE_LAYER_DEFAULTS = {
+  noWrap: true,
+  keepBuffer: 8,
+  updateWhenZooming: false,
+  updateWhenIdle: true
+};
 
 const BASEMAPS = {
   osm: {
@@ -324,6 +337,7 @@ try {
 } catch {}
 
 let activeTileLayer = null;
+const tileLayersByKey = {};
 let layerControlEl = null;
 
 function setBasemap(key, persist = true) {
@@ -334,7 +348,10 @@ function setBasemap(key, persist = true) {
   if (activeTileLayer && map.hasLayer(activeTileLayer)) {
     map.removeLayer(activeTileLayer);
   }
-  activeTileLayer = L.tileLayer(cfg.url, cfg.options).addTo(map);
+  if (!tileLayersByKey[nextKey]) {
+    tileLayersByKey[nextKey] = L.tileLayer(cfg.url, { ...TILE_LAYER_DEFAULTS, ...cfg.options });
+  }
+  activeTileLayer = tileLayersByKey[nextKey].addTo(map);
   if (typeof activeTileLayer.bringToBack === "function") activeTileLayer.bringToBack();
 
   const mapEl = map.getContainer ? map.getContainer() : $("map");
@@ -439,9 +456,9 @@ function resetMapView() {
   if (alreadyCentered) return;
 
   if (reduceMotion) {
-    map.setView(DEFAULT_VIEW.center, DEFAULT_VIEW.zoom);
+    map.setView(DEFAULT_VIEW.center, DEFAULT_VIEW.zoom, { animate: false });
   } else {
-    map.flyTo(DEFAULT_VIEW.center, DEFAULT_VIEW.zoom, { duration: 0.55 });
+    map.setView(DEFAULT_VIEW.center, DEFAULT_VIEW.zoom, { animate: true, duration: 0.4 });
   }
 }
 
@@ -559,31 +576,59 @@ function createRegionClusterIcon(regionName, count, isItemMode) {
   });
 }
 
-function centerPopupOnMap(marker, popup, zoom = map.getZoom()) {
-  const popHeight = popup?.getElement()?.offsetHeight || 310;
-  const mapHeight = map.getSize().y;
-  const idealOffset = Math.max(0, Math.round(popHeight / 2 + 24));
-  const maxSafeOffset = Math.max(0, Math.round(mapHeight / 2 - 36));
-  const yOffset = Math.min(idealOffset, maxSafeOffset);
+function getPopupCenteredLatLng(latLng, zoom = map.getZoom(), popHeight = 320) {
+  const mapSize = map.getSize();
+  const isDesktop = window.innerWidth >= 1024;
+  const rightInset = isDesktop && !state.railCollapsed
+    ? (($("rightRail")?.offsetWidth || 390) + 14)
+    : 0;
+  const topRect = $("top-left")?.getBoundingClientRect();
+  const topInset = Math.min(140, Math.max(16, Math.round((topRect?.bottom || 96) + 12)));
 
-  const targetPt = map.project(marker.getLatLng(), zoom).subtract([0, yOffset]);
-  const targetLl = map.unproject(targetPt, zoom);
+  // Center popup horizontally in the unobstructed area to the left of the right rail
+  const xOffset = Math.round(rightInset / 2);
+
+  // Center popup vertically between the top search bar and the bottom edge
+  const openCenterY = topInset + Math.max(0, mapSize.y - topInset - 20) / 2;
+  const desiredMarkerY = Math.min(mapSize.y - 28, Math.round(openCenterY + popHeight / 2 + 12));
+  const yOffset = Math.max(0, desiredMarkerY - Math.round(mapSize.y / 2));
+
+  const targetPt = map.project(latLng, zoom).add([xOffset, -yOffset]);
+  return map.unproject(targetPt, zoom);
+}
+
+function moveMapSmoothly(targetLl, targetZoom) {
+  const curZoom = map.getZoom();
+  const zoomDiff = Math.abs(targetZoom - curZoom);
+  const mapSize = map.getSize();
+  const curPt = map.project(map.getCenter(), targetZoom);
+  const nextPt = map.project(targetLl, targetZoom);
+  const pixelDist = curPt.distanceTo(nextPt);
+
+  if (zoomDiff === 0 && pixelDist < 12) return;
 
   map.stop();
-  if (reduceMotion) {
-    map.setView(targetLl, zoom);
-  } else if (zoom !== map.getZoom()) {
-    map.flyTo(targetLl, zoom, { duration: 0.5 });
+  const isLongJump = zoomDiff > 2 || pixelDist > Math.max(mapSize.x, mapSize.y) * 1.8;
+  if (reduceMotion || isLongJump) {
+    map.setView(targetLl, targetZoom, { animate: false });
+  } else if (zoomDiff > 0) {
+    map.setView(targetLl, targetZoom, { animate: true, duration: 0.35 });
   } else {
-    map.panTo(targetLl, { animate: true, duration: 0.4 });
+    map.panTo(targetLl, { animate: true, duration: 0.35 });
   }
+}
+
+function centerPopupOnMap(marker, popup, zoom = map.getZoom()) {
+  const popHeight = popup?.getElement()?.offsetHeight || 320;
+  const targetLl = getPopupCenteredLatLng(marker.getLatLng(), zoom, popHeight);
+  moveMapSmoothly(targetLl, zoom);
 }
 
 function focusLocation(id) {
   if (window.innerWidth < 1024 && typeof window.scrollTo === "function") {
     window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
   }
-  const locId = Number(id);
+  const locId = id;
   const marker = markersById[locId];
   const targetZoom = Math.max(map.getZoom(), 14);
 
@@ -598,7 +643,8 @@ function focusLocation(id) {
     return;
   }
 
-  // If currently in region-cluster view, fly into the feature so zoomend mounts individual pins
+  // If currently in region-cluster view, jump directly to popup-centered coordinates
+  // so zoomend mounts individual pins without a flyTo white-flash or double pan
   const feat = featureById[locId];
   if (!feat) return;
   const [lon, lat] = feat.geometry?.coordinates || [];
@@ -606,11 +652,8 @@ function focusLocation(id) {
 
   pendingFocusId = locId;
   state.activeLocationId = locId;
-  if (reduceMotion) {
-    map.setView([lat, lon], targetZoom);
-  } else {
-    map.flyTo([lat, lon], targetZoom, { duration: 0.55 });
-  }
+  const targetLl = getPopupCenteredLatLng(L.latLng(lat, lon), targetZoom, 320);
+  moveMapSmoothly(targetLl, targetZoom);
 }
 
 function shouldShowRegionClusters() {
@@ -710,11 +753,7 @@ function renderMapMarkers() {
       clusterMarker.on("click", () => {
         const regBounds = L.latLngBounds(cl.latLngs).pad(0.15);
         const fitZoom = Math.max(10, Math.min(13, map.getBoundsZoom(regBounds)));
-        if (reduceMotion) {
-          map.setView(regBounds.getCenter(), fitZoom);
-        } else {
-          map.flyTo(regBounds.getCenter(), fitZoom, { duration: 0.6 });
-        }
+        map.setView(regBounds.getCenter(), fitZoom, { animate: !reduceMotion, duration: 0.4 });
       });
 
       clusterMarker.addTo(markersLayer);
@@ -1566,7 +1605,7 @@ function renderLocationCards() {
     }
 
     return `
-      <article role="listitem" draggable="true" data-loc-id="${p.id}"
+      <article role="listitem" draggable="true" data-loc-id="${esc(p.id)}"
         class="loc-card group rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/80 dark:border-slate-700/80 p-3.5 hover:border-blue-400 dark:hover:border-blue-500 shadow-xs transition cursor-pointer">
         <div class="flex items-start gap-2.5">
           <span class="w-6 h-6 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0 mt-0.5 tabular-nums">
@@ -1582,7 +1621,7 @@ function renderLocationCards() {
             <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">${esc(p.address)}</p>
             <div class="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
               <div class="min-w-0 truncate">${priceBadge}</div>
-              <button type="button" data-compare-id="${p.id}" class="${compareBtnClass(inCompare, false)}">
+              <button type="button" data-compare-id="${esc(p.id)}" class="${compareBtnClass(inCompare, false)}">
                 ${compareBtnHTML(inCompare, false)}
               </button>
             </div>
@@ -1601,7 +1640,7 @@ function buildAgencyPopupHTML(p) {
   const metaLabel = getLocationMeta(p);
   return `
     <div class="p-4 space-y-3">
-      <div class="popup-drag-handle pr-10 cursor-grab active:cursor-grabbing" draggable="true" data-drag-loc-id="${p.id}" title="Drag header to Compare Slot A or B">
+      <div class="popup-drag-handle pr-10 cursor-grab active:cursor-grabbing" draggable="true" data-drag-loc-id="${esc(p.id)}" title="Drag header to Compare Slot A or B">
         <span class="text-[10px] font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">${esc(metaLabel)}</span>
         <h3 class="text-sm font-semibold text-slate-900 dark:text-white leading-snug mt-0.5">${esc(smartCase(p.entities))}</h3>
         <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">${esc(p.address)}</p>
@@ -1618,16 +1657,16 @@ function buildAgencyPopupHTML(p) {
       </div>
       <div>
         <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Recent Contracts</div>
-        <div id="pop-lines-${p.id}" class="popup-scroll-list max-h-52 overflow-y-auto custom-scroll">
+        <div id="pop-lines-${esc(p.id)}" class="popup-scroll-list max-h-52 overflow-y-auto custom-scroll">
           <p class="text-xs text-slate-400 py-2">Loading contracts…</p>
         </div>
       </div>
       <div class="grid grid-cols-2 gap-2 pt-1">
-        <button type="button" data-drawer-id="${p.id}"
+        <button type="button" data-drawer-id="${esc(p.id)}"
           class="py-2 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 transition">
           View all contracts
         </button>
-        <button type="button" data-cmp-id="${p.id}" class="${compareBtnClass(inCompare, true)}">
+        <button type="button" data-cmp-id="${esc(p.id)}" class="${compareBtnClass(inCompare, true)}">
           ${compareBtnHTML(inCompare, true)}
         </button>
       </div>
@@ -1644,7 +1683,7 @@ function buildItemPopupHTML(p) {
 
   return `
     <div class="p-4 space-y-3">
-      <div class="popup-drag-handle pr-10 cursor-grab active:cursor-grabbing" draggable="true" data-drag-loc-id="${p.id}" title="Drag header to Compare Slot A or B">
+      <div class="popup-drag-handle pr-10 cursor-grab active:cursor-grabbing" draggable="true" data-drag-loc-id="${esc(p.id)}" title="Drag header to Compare Slot A or B">
         <span class="text-[10px] font-semibold uppercase tracking-wider text-blue-600 dark:text-blue-400">${esc(metaLabel)}</span>
         <h3 class="text-sm font-semibold text-slate-900 dark:text-white leading-snug mt-0.5">${esc(smartCase(p.entities))}</h3>
         <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">${esc(p.address)}</p>
@@ -1661,16 +1700,16 @@ function buildItemPopupHTML(p) {
       </div>
       <div>
         <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Matching Item Lines</div>
-        <div id="pop-lines-${p.id}" class="popup-scroll-list max-h-52 overflow-y-auto custom-scroll">
+        <div id="pop-lines-${esc(p.id)}" class="popup-scroll-list max-h-52 overflow-y-auto custom-scroll">
           <p class="text-xs text-slate-400 py-2">Loading matching items…</p>
         </div>
       </div>
       <div class="grid grid-cols-2 gap-2 pt-1">
-        <button type="button" data-drawer-id="${p.id}"
+        <button type="button" data-drawer-id="${esc(p.id)}"
           class="py-2 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-medium text-slate-800 dark:text-slate-100 transition">
           View all contracts
         </button>
-        <button type="button" data-cmp-id="${p.id}" class="${compareBtnClass(inCompare, true)}">
+        <button type="button" data-cmp-id="${esc(p.id)}" class="${compareBtnClass(inCompare, true)}">
           ${compareBtnHTML(inCompare, true)}
         </button>
       </div>
@@ -1679,10 +1718,10 @@ function buildItemPopupHTML(p) {
 }
 
 function wirePopupActions(popupEl, p) {
-  const drawerBtn = popupEl.querySelector(`[data-drawer-id="${p.id}"]`);
+  const drawerBtn = popupEl.querySelector("[data-drawer-id]");
   if (drawerBtn) drawerBtn.onclick = () => openContractDrawer(p);
 
-  const cmpBtn = popupEl.querySelector(`[data-cmp-id="${p.id}"]`);
+  const cmpBtn = popupEl.querySelector("[data-cmp-id]");
   if (cmpBtn) {
     cmpBtn.onclick = () => {
       toggleCompare(p.id);
@@ -3028,7 +3067,7 @@ onId("compareDock", "dragover", () => {
   slot.addEventListener("drop", e => {
     e.preventDefault();
     slot.classList.remove("drop-target");
-    const locId = Number(e.dataTransfer.getData("text/plain"));
+    const locId = e.dataTransfer.getData("text/plain");
     const p = propsById[locId];
     if (p) setCompareSlot(Number(slot.dataset.slot), p);
   });
@@ -3115,6 +3154,8 @@ window.addEventListener("resize", () => {
   if (window.innerWidth >= 1024 && state.mobileRailCollapsed) {
     setMobileRailCollapsed(false);
   }
+  const mz = getMinZoom();
+  if (map.getMinZoom() !== mz) map.setMinZoom(mz);
   syncQuickChipsFade();
   syncMapControlOffset();
   map.invalidateSize();
