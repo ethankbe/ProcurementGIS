@@ -425,12 +425,23 @@ def main():
                     (table, name))
         return cur.fetchone()[0] > 0
 
-    # The implementation used to use surrogate IDs; rebuild when loading into an old DB.
-    old_shape = has_column("addresses", "id") or has_column("contracts", "entity_id") or has_column("entities", "address_id")
+    def has_table(name):
+        cur.execute("SELECT COUNT(*) FROM information_schema.TABLES "
+                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s", (name,))
+        return cur.fetchone()[0] > 0
+
+    # Rebuild when loading into an older schema shape (surrogate IDs or pre-3NF tables).
+    old_shape = (
+        has_column("addresses", "id") or has_column("contracts", "entity_id")
+        or has_column("entities", "address_id") or has_column("entities", "region")
+        or has_column("contracts", "unspsc_code") or has_column("contracts", "award_no")
+        or (has_table("contracts") and not has_table("bids"))
+    )
     if old_shape:
-        print("Detected old surrogate-id schema; rebuilding tables to use natural keys...")
+        print("Detected old schema shape; rebuilding tables for 3NF natural-key schema...")
         cur.execute("SET FOREIGN_KEY_CHECKS = 0")
-        for t in ("items", "contracts", "entities", "addresses"):
+        for t in ("items", "awards", "bids", "categories", "unspsc_codes",
+                  "entities", "provinces", "addresses", "contracts"):
             cur.execute(f"DROP TABLE IF EXISTS `{t}`")
         cur.execute("SET FOREIGN_KEY_CHECKS = 1")
         con.commit()
@@ -438,6 +449,55 @@ def main():
     for stmt in open(schema).read().split(";"):
         if stmt.strip():
             cur.execute(stmt)
+    con.commit()
+
+    # ---- normalized reference tables ------------------------------------
+    # provinces: province -> region (3NF; removes transitive dependency in entities)
+    prov_rows = (ents[["Province", "Region"]]
+                 .rename(columns={"Province": "province", "Region": "region"})
+                 .astype(object).where(lambda d: d.notna(), None))
+    prov_rows["province"] = prov_rows["province"].map(lambda v: str(v).strip() if v is not None else None)
+    prov_rows["region"] = prov_rows["region"].map(lambda v: str(v).strip() if v is not None else None)
+    prov_rows = prov_rows[prov_rows["province"].notna() & (prov_rows["province"] != "")]
+    prov_rows = prov_rows.drop_duplicates("province")
+
+    # UNSPSC: unspsc_code -> unspsc_segment, and category -> unspsc_code (3NF)
+    c_norm = c.copy()
+    c_norm["category"] = c_norm["category"].fillna("").astype(str).str.strip()
+    c_norm["unspsc_code"] = c_norm["unspsc_code"].fillna("").astype(str).str.strip()
+    c_norm["unspsc_segment"] = c_norm["unspsc_segment"].fillna("").astype(str).str.strip()
+    unspsc_rows = (c_norm[["unspsc_code", "unspsc_segment"]]
+                   .query("unspsc_code != ''")
+                   .drop_duplicates("unspsc_code"))
+    cat_rows = (c_norm[["category", "unspsc_code"]]
+                .query("category != ''")
+                .drop_duplicates("category"))
+    # ensure FK target exists if a category references a code
+    missing_codes = set(cat_rows["unspsc_code"]) - set(unspsc_rows["unspsc_code"]) - {""}
+    if missing_codes:
+        extra = cat_rows[cat_rows["unspsc_code"].isin(missing_codes)][["unspsc_code"]].drop_duplicates()
+        extra["unspsc_segment"] = extra["unspsc_code"]
+        unspsc_rows = pd.concat([unspsc_rows, extra], ignore_index=True)
+
+    cur.executemany(
+        """INSERT INTO provinces (province, region)
+           VALUES (%s,%s)
+           ON DUPLICATE KEY UPDATE region=VALUES(region)""",
+        [(r.province, r.region) for r in prov_rows.itertuples(index=False)])
+    con.commit()
+
+    cur.executemany(
+        """INSERT INTO unspsc_codes (unspsc_code, unspsc_segment)
+           VALUES (%s,%s)
+           ON DUPLICATE KEY UPDATE unspsc_segment=VALUES(unspsc_segment)""",
+        [(r.unspsc_code, r.unspsc_segment) for r in unspsc_rows.itertuples(index=False)])
+    con.commit()
+
+    cur.executemany(
+        """INSERT INTO categories (category, unspsc_code)
+           VALUES (%s,%s)
+           ON DUPLICATE KEY UPDATE unspsc_code=VALUES(unspsc_code)""",
+        [(r.category, (r.unspsc_code or None)) for r in cat_rows.itertuples(index=False)])
     con.commit()
 
     cur.executemany(
@@ -456,48 +516,66 @@ def main():
     key_to_clean_addr = {k: akey_to_clean.get(akey) for k, akey in key_to_akey.items()}
 
     cur.executemany(
-        """INSERT INTO entities (entity_key, name, city, region, province, clean_address)
-           VALUES (%s,%s,%s,%s,%s,%s)
+        """INSERT INTO entities (entity_key, name, city, province, clean_address)
+           VALUES (%s,%s,%s,%s,%s)
            ON DUPLICATE KEY UPDATE name=VALUES(name), city=VALUES(city),
-                                   region=VALUES(region), province=VALUES(province),
+                                   province=VALUES(province),
                                    clean_address=VALUES(clean_address)""",
-        [(r[0], r[1], r[2], none_if_nan(r[3]), none_if_nan(r[4]),
+        [(r[0], r[1], r[2], (str(r[4]).strip() if pd.notna(r[4]) and str(r[4]).strip() else None),
           key_to_clean_addr.get(r[0]))
          for r in ents.itertuples(index=False)])
     con.commit()
 
-    cc = c.astype(object).where(c.notna(), None)
+    # bids: one row per bid_ref (bid-level attributes; 2NF)
+    bids = c.drop_duplicates("bid_ref")[[
+        "bid_ref", "entity_key", "title", "unit", "classification", "category",
+        "abc", "published", "status"
+    ]].copy()
+    bids["category"] = bids["category"].fillna("").astype(str).str.strip().replace({"": None})
+    bb = bids.astype(object).where(bids.notna(), None)
     cur.executemany(
-        """INSERT INTO contracts (bid_ref, award_no, entity_key, awardee, title, unit,
-               classification, category, unspsc_code, unspsc_segment,
-               abc, budget, published, status)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-           ON DUPLICATE KEY UPDATE entity_key=VALUES(entity_key), awardee=VALUES(awardee),
-                                   title=VALUES(title), unit=VALUES(unit),
-                                   classification=VALUES(classification), category=VALUES(category),
-                                   unspsc_code=VALUES(unspsc_code), unspsc_segment=VALUES(unspsc_segment),
-                                   abc=VALUES(abc), budget=VALUES(budget),
+        """INSERT INTO bids (bid_ref, entity_key, title, unit, classification, category, abc, published, status)
+           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+           ON DUPLICATE KEY UPDATE entity_key=VALUES(entity_key), title=VALUES(title),
+                                   unit=VALUES(unit), classification=VALUES(classification),
+                                   category=VALUES(category), abc=VALUES(abc),
                                    published=VALUES(published), status=VALUES(status)""",
-        [(r.bid_ref, r.award_no, r.entity_key, r.awardee, r.title, r.unit,
-          r.classification, r.category, r.unspsc_code, r.unspsc_segment,
-          r.abc, r.budget, r.published, r.status)
-         for r in cc.itertuples()])
+        [(r.bid_ref, r.entity_key, r.title, r.unit, r.classification, r.category,
+          r.abc, r.published, r.status)
+         for r in bb.itertuples(index=False)])
     con.commit()
 
-    # A previous load may have merged blank-award lines into a real notice.
-    # Those old contract rows are no longer in the source, so remove them.
-    live_keys = {(str(r.bid_ref), str(r.award_no)) for r in cc.itertuples()}
-    cur.execute("SELECT bid_ref, award_no FROM contracts")
+    # awards: one row per (bid_ref, award_no) (award-level attributes)
+    awards = c[["bid_ref", "award_no", "awardee", "budget"]].copy()
+    aa = awards.astype(object).where(awards.notna(), None)
+    cur.executemany(
+        """INSERT INTO awards (bid_ref, award_no, awardee, budget)
+           VALUES (%s,%s,%s,%s)
+           ON DUPLICATE KEY UPDATE awardee=VALUES(awardee), budget=VALUES(budget)""",
+        [(r.bid_ref, r.award_no, r.awardee, r.budget) for r in aa.itertuples(index=False)])
+    con.commit()
+
+    # Remove stale awards/bids no longer present in source.
+    live_keys = {(str(r.bid_ref), str(r.award_no)) for r in aa.itertuples(index=False)}
+    cur.execute("SELECT bid_ref, award_no FROM awards")
     stale = [(row[0], row[1]) for row in cur.fetchall()
              if (str(row[0]), str(row[1])) not in live_keys]
     if stale:
-        cur.executemany("DELETE FROM contracts WHERE bid_ref = %s AND award_no = %s", stale)
+        cur.executemany("DELETE FROM awards WHERE bid_ref = %s AND award_no = %s", stale)
         con.commit()
-        print("removed %d stale contract(s) left by an earlier load" % len(stale))
+        print("removed %d stale award(s) left by an earlier load" % len(stale))
+
+    live_bids = {str(r.bid_ref) for r in bb.itertuples(index=False)}
+    cur.execute("SELECT bid_ref FROM bids")
+    stale_bids = [(row[0],) for row in cur.fetchall() if str(row[0]) not in live_bids]
+    if stale_bids:
+        cur.executemany("DELETE FROM bids WHERE bid_ref = %s", stale_bids)
+        con.commit()
+        print("removed %d stale bid(s) left by an earlier load" % len(stale_bids))
 
     # Remove agencies/addresses that no longer appear in the source.
     cur.execute("""DELETE FROM entities WHERE NOT EXISTS
-                   (SELECT 1 FROM contracts WHERE contracts.entity_key = entities.entity_key)""")
+                   (SELECT 1 FROM bids WHERE bids.entity_key = entities.entity_key)""")
     orphan_entities = cur.rowcount
     cur.execute("""DELETE FROM addresses WHERE NOT EXISTS
                    (SELECT 1 FROM entities WHERE entities.clean_address = addresses.clean_address)""")
@@ -520,7 +598,7 @@ def main():
         con.commit()
 
     print("\nDatabase now holds:")
-    for t in ("addresses", "entities", "contracts", "items"):
+    for t in ("addresses", "provinces", "entities", "categories", "bids", "awards", "items"):
         cur.execute("SELECT COUNT(*) FROM %s" % t)
         print("  %-10s %d" % (t, cur.fetchone()[0]))
     cur.execute("SELECT COUNT(*) FROM addresses WHERE lat IS NOT NULL")

@@ -1745,7 +1745,8 @@ async function loadAgencyPopupLines(p, marker, popup) {
   activePopupAbort = controller;
 
   try {
-    const res = await fetch(`/api/pins/${p.id}/contracts?limit=10&${qs}`, { signal: controller.signal });
+    const pinQ = new URLSearchParams(qs); pinQ.set('address_id', p.id); pinQ.set('limit','10');
+    const res = await fetch(`/api/pin-contracts?${pinQ.toString()}`, { signal: controller.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const rows = await res.json();
     popupContractsCache[cacheKey] = rows;
@@ -1806,7 +1807,7 @@ async function loadItemPopupLines(p, marker, popup, itemQ) {
   activePopupAbort = controller;
 
   try {
-    const res = await fetch(`/api/items/compare?q=${encodeURIComponent(itemQ)}&a=${p.id}&b=0&${qs}`, {
+    const res = await fetch(`/api/items/compare?q=${encodeURIComponent(itemQ)}&a=${encodeURIComponent(p.id)}&b=&${qs}`, {
       signal: controller.signal
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -2158,7 +2159,8 @@ async function fetchAllContracts(id) {
   const all = [];
   const qs = filterParams(false).toString();
   for (let offset = 0; offset < 20000; offset += 200) {
-    const res = await fetch(`/api/pins/${id}/contracts?limit=200&offset=${offset}&details=1&${qs}`);
+    const pinQ = new URLSearchParams(qs); pinQ.set('address_id', id); pinQ.set('limit','200'); pinQ.set('offset', String(offset)); pinQ.set('details','1');
+    const res = await fetch(`/api/pin-contracts?${pinQ.toString()}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const rows = await res.json();
     all.push(...rows);
@@ -2423,16 +2425,23 @@ async function openComparisonModal() {
     let A, B;
     if (itemQ.length >= 2) {
       const qs = filterParams(true).toString();
-      const res = await fetch(`/api/items/compare?q=${encodeURIComponent(itemQ)}&a=${selA.id}&b=${selB.id}&${qs}`);
+      const res = await fetch(`/api/items/compare?q=${encodeURIComponent(itemQ)}&a=${encodeURIComponent(selA.id)}&b=${encodeURIComponent(selB.id)}&${qs}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const d = await res.json();
       A = d.a;
       B = d.b;
     } else {
       const qs = filterParams(false).toString();
+      const pinQs = (id) => {
+        const p = new URLSearchParams(qs);
+        p.set('address_id', id);
+        p.set('limit', '30');
+        p.set('details', '1');
+        return p.toString();
+      };
       const [resA, resB] = await Promise.all([
-        fetch(`/api/pins/${selA.id}/contracts?limit=30&details=1&${qs}`),
-        fetch(`/api/pins/${selB.id}/contracts?limit=30&details=1&${qs}`)
+        fetch(`/api/pin-contracts?${pinQs(selA.id)}`),
+        fetch(`/api/pin-contracts?${pinQs(selB.id)}`)
       ]);
       if (!resA.ok || !resB.ok) throw new Error("Failed loading agency contracts");
       const [contractsA, contractsB] = await Promise.all([resA.json(), resB.json()]);

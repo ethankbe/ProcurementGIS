@@ -50,8 +50,8 @@ def query(sql, args=()):
         con.close()
 
 
-FILTER_COLS = {"region": "e.region", "province": "e.province", "city": "e.city",
-               "agency": "e.name", "category": "c.category", "status": "c.status"}
+FILTER_COLS = {"region": "pr.region", "province": "e.province", "city": "e.city",
+               "agency": "e.name", "category": "b.category", "status": "b.status"}
 
 
 def filter_params(region: str | None = None, province: str | None = None, city: str | None = None,
@@ -62,7 +62,7 @@ def filter_params(region: str | None = None, province: str | None = None, city: 
 
 
 def _available_categories():
-    rows = query("SELECT DISTINCT category FROM contracts WHERE category IS NOT NULL AND category <> ''")
+    rows = query("SELECT DISTINCT category FROM bids WHERE category IS NOT NULL AND category <> ''")
     return [r["category"] for r in rows]
 
 
@@ -78,7 +78,7 @@ def filter_sql(f):
                 seg_code = val[4:].strip()
                 cats = categories_for_segment(seg_code, _available_categories())
                 if cats:
-                    conds.append("c.category IN (" + ",".join(["%s"] * len(cats)) + ")")
+                    conds.append("b.category IN (" + ",".join(["%s"] * len(cats)) + ")")
                     args.extend(cats)
                 else:
                     conds.append("1 = 0")
@@ -86,7 +86,7 @@ def filter_sql(f):
             if re.fullmatch(r"\d{8}", val.strip()):
                 cats = categories_for_code(val.strip(), _available_categories())
                 if cats:
-                    conds.append("c.category IN (" + ",".join(["%s"] * len(cats)) + ")")
+                    conds.append("b.category IN (" + ",".join(["%s"] * len(cats)) + ")")
                     args.extend(cats)
                     continue
         conds.append("%s = %%s" % FILTER_COLS[k])
@@ -96,17 +96,19 @@ def filter_sql(f):
 
 def contract_budget_expr(line_bids=None):
     """Per-award budget computed at load time; fall back to item sum when 0/NULL."""
-    return "COALESCE(NULLIF(c.budget, 0), NULLIF(c.abc, 0), ib.total, 0)", []
+    return "COALESCE(NULLIF(a.budget, 0), NULLIF(b.abc, 0), ib.total, 0)", []
 
 
 @app.get("/api/filters")
 def filters():
     """Masterlists for the filter boxes, built from the loaded data."""
-    ents = query("""SELECT DISTINCT e.name, e.city, e.province, e.region
+    ents = query("""SELECT DISTINCT e.name, e.city, e.province, pr.region
                     FROM entities e
-                    JOIN contracts c ON c.entity_key = e.entity_key
-                    JOIN addresses a ON a.clean_address = e.clean_address
-                    WHERE a.lat IS NOT NULL""")
+                    LEFT JOIN provinces pr ON pr.province = e.province
+                    JOIN bids b ON b.entity_key = e.entity_key
+                    JOIN awards a ON a.bid_ref = b.bid_ref
+                    JOIN addresses ad ON ad.clean_address = e.clean_address
+                    WHERE ad.lat IS NOT NULL""")
     regions, provinces, cities, agencies = {}, {}, {}, {}
     for r in ents:
         if r["region"]:
@@ -121,12 +123,12 @@ def filters():
             agencies[r["name"]] = {"name": r["name"], "city": r["city"],
                                    "province": r["province"], "region": r["region"]}
 
-    def tally(col):
+    def tally(expr, table="bids b"):
         return [{"name": x["name"], "n": int(x["n"])} for x in query(
-            "SELECT %s AS name, COUNT(*) AS n FROM contracts WHERE %s IS NOT NULL AND %s <> '' "
-            "GROUP BY %s ORDER BY n DESC" % (col, col, col, col))]
+            f"SELECT {expr} AS name, COUNT(*) AS n FROM {table} WHERE {expr} IS NOT NULL AND {expr} <> '' "
+            f"GROUP BY {expr} ORDER BY n DESC")]
 
-    raw_cats = tally("category")
+    raw_cats = tally("b.category")
     cats = []
     for c in raw_cats:
         u = classify_unspsc(c["name"])
@@ -139,8 +141,7 @@ def filters():
             "unspsc_segment": u["unspsc_segment"],
         })
 
-    # --- Fetch the latest published date ---
-    date_res = query("SELECT DATE_FORMAT(MAX(published), '%%M %%e, %%Y') AS max_date FROM contracts WHERE published IS NOT NULL")
+    date_res = query("SELECT DATE_FORMAT(MAX(published), '%%M %%e, %%Y') AS max_date FROM bids WHERE published IS NOT NULL")
     latest_date = date_res[0]["max_date"] if date_res and date_res[0]["max_date"] else "Unknown Date"
 
     return {
@@ -148,7 +149,7 @@ def filters():
         "provinces": [{"name": k[0], "region": k[1], "n": n} for k, n in sorted(provinces.items(), key=lambda i: str(i[0]))],
         "cities": [{"name": k[0], "province": k[1], "region": k[2], "n": n} for k, n in sorted(cities.items(), key=lambda i: str(i[0]))],
         "agencies": sorted(agencies.values(), key=lambda a: a["name"]),
-        "categories": cats, "statuses": tally("status"),
+        "categories": cats, "statuses": tally("b.status"),
         "last_updated": latest_date
     }
 
@@ -160,19 +161,21 @@ def pins(q: str | None = None, min_budget: float = 0, max_budget: float | None =
     """One pin per address, with award counts and budget totals (GeoJSON)."""
     budget_expr, budget_args = contract_budget_expr()
     sql = f"""
-      SELECT a.clean_address AS id, a.clean_address AS address, a.lat, a.lon,
-             a.geo_precision AS `precision`,
-             MAX(e.region) AS region,
+      SELECT ad.clean_address AS id, ad.clean_address AS address, ad.lat, ad.lon,
+             ad.geo_precision AS `precision`,
+             MAX(pr.region) AS region,
              COUNT(*) AS contracts,
              COALESCE(SUM({budget_expr}), 0) AS total_budget,
              GROUP_CONCAT(DISTINCT e.name ORDER BY e.name SEPARATOR '; ') AS entities
-      FROM addresses a
-      JOIN entities e ON e.clean_address = a.clean_address
-      JOIN contracts c ON c.entity_key = e.entity_key
+      FROM addresses ad
+      JOIN entities e ON e.clean_address = ad.clean_address
+      LEFT JOIN provinces pr ON pr.province = e.province
+      JOIN bids b ON b.entity_key = e.entity_key
+      JOIN awards a ON a.bid_ref = b.bid_ref
       LEFT JOIN (SELECT bid_ref, award_no, SUM(item_budget) AS total
                  FROM items GROUP BY bid_ref, award_no) ib
-             ON ib.bid_ref = c.bid_ref AND ib.award_no <=> c.award_no
-      WHERE a.lat BETWEEN %s AND %s AND a.lon BETWEEN %s AND %s
+             ON ib.bid_ref = a.bid_ref AND ib.award_no <=> a.award_no
+      WHERE ad.lat BETWEEN %s AND %s AND ad.lon BETWEEN %s AND %s
     """
     args = budget_args + [min_lat, max_lat, min_lon, max_lon]
     if q:
@@ -182,7 +185,7 @@ def pins(q: str | None = None, min_budget: float = 0, max_budget: float | None =
     for cond in fc:
         sql += " AND " + cond
     args += fa
-    sql += " GROUP BY a.clean_address, a.lat, a.lon, a.geo_precision"
+    sql += " GROUP BY ad.clean_address, ad.lat, ad.lon, ad.geo_precision"
     sql += " HAVING total_budget >= %s"
     args.append(min_budget)
     if max_budget is not None:
@@ -254,25 +257,28 @@ def independent_line_budgets(item_rows, contract_abcs):
     return independent
 
 
-@app.get("/api/pins/{address_id}/contracts")
-def contracts(address_id: str, limit: int = Query(50, le=200), offset: int = 0,
+@app.get("/api/pin-contracts")
+def contracts(address_id: str = Query(...), limit: int = Query(50, le=200), offset: int = 0,
               details: bool = False, f: dict = Depends(filter_params)):
     """Contracts for one pin. With details=1, include each contract's item lines."""
     fc, fa = filter_sql(f)
     extra = "".join(" AND " + x for x in fc)
     budget_expr, budget_args = contract_budget_expr()
     rows = query(f"""
-    SELECT c.bid_ref, c.award_no, c.title, c.unit, c.abc, c.budget,
+    SELECT a.bid_ref, a.award_no, b.title, b.unit, b.abc, a.budget,
             {budget_expr} AS display_abc,
-            ((COALESCE(c.budget, 0) > 0 AND COALESCE(c.budget, 0) <> COALESCE(c.abc, 0))
-            OR (COALESCE(c.abc, 0) = 0 AND COALESCE(ib.total, 0) > 0)) AS derived,
-            c.published, c.status, c.awardee, e.name
-    FROM contracts c JOIN entities e ON e.entity_key = c.entity_key
+            ((COALESCE(a.budget, 0) > 0 AND COALESCE(a.budget, 0) <> COALESCE(b.abc, 0))
+            OR (COALESCE(b.abc, 0) = 0 AND COALESCE(ib.total, 0) > 0)) AS derived,
+            b.published, b.status, a.awardee, e.name
+    FROM awards a
+    JOIN bids b ON b.bid_ref = a.bid_ref
+    JOIN entities e ON e.entity_key = b.entity_key
+    LEFT JOIN provinces pr ON pr.province = e.province
     LEFT JOIN (SELECT bid_ref, award_no, SUM(item_budget) AS total
                 FROM items GROUP BY bid_ref, award_no) ib
-            ON ib.bid_ref = c.bid_ref AND ib.award_no <=> c.award_no
+            ON ib.bid_ref = a.bid_ref AND ib.award_no <=> a.award_no
     WHERE e.clean_address = %s""" + extra +
-    " ORDER BY c.published DESC, c.bid_ref DESC, c.award_no DESC LIMIT %s OFFSET %s",
+    " ORDER BY b.published DESC, a.bid_ref DESC, a.award_no DESC LIMIT %s OFFSET %s",
     budget_args + [address_id] + fa + [limit, offset])
 
     out = [{**r, "abc": float(r["display_abc"]) if r["display_abc"] is not None else None,
@@ -654,10 +660,10 @@ def reference_clause(kind, refs):
     parts, args = [], []
     for ref in refs:
         if kind in ("both", "bid"):
-            parts.append("c.bid_ref = %s")
+            parts.append("b.bid_ref = %s")
             args.append(ref)
         if kind in ("both", "award"):
-            parts.append("c.award_no = %s")
+            parts.append("aw.award_no = %s")
             args.append(ref)
     return "(" + " OR ".join(parts) + ")", args
 
@@ -690,7 +696,7 @@ def search_clause(groups):
         for alts in parts:
             inner = []
             for a in alts:
-                inner.append("(i.item_name LIKE %s OR i.item_desc LIKE %s OR c.title LIKE %s)")
+                inner.append("(i.item_name LIKE %s OR i.item_desc LIKE %s OR b.title LIKE %s)")
                 args += [like(a.split()[0])] * 3
             ands.append("(" + " OR ".join(inner) + ")")
         ors.append("(" + " AND ".join(ands) + ")")
@@ -768,11 +774,12 @@ def line_item_bids():
     if time.time() - _line_bids["at"] < 60:
         return _line_bids["ids"]
     rows = query("""SELECT i.bid_ref, COUNT(*) AS n, SUM(i.item_budget) AS total,
-                           MAX(c.abc) AS abc,
+                           MAX(b.abc) AS abc,
                            MAX(LOWER(TRIM(COALESCE(i.uom, '')))) AS single_uom,
                            MAX(i.quantity) AS single_qty
-                    FROM items i JOIN contracts c
-                      ON c.bid_ref = i.bid_ref AND c.award_no <=> i.award_no
+                    FROM items i JOIN awards aw
+                      ON aw.bid_ref = i.bid_ref AND aw.award_no <=> i.award_no
+                    JOIN bids b ON b.bid_ref = aw.bid_ref
                     GROUP BY i.bid_ref""")
     ids = set()
     for r in rows:
@@ -834,15 +841,17 @@ def fetch_rows(q, address_ids=None, filters=None, min_budget=0, max_budget=None)
         args = args + list(address_ids)
     rows = query("""
       SELECT i.bid_ref, i.item_name, i.item_desc, i.quantity, i.uom, i.item_budget,
-             c.title, c.abc, c.budget, c.published, c.status, c.award_no, c.awardee,
-             e.name AS entity, e.region AS region,
+             b.title, b.abc, aw.budget, b.published, b.status, aw.award_no, aw.awardee,
+             e.name AS entity, pr.region AS region,
              a.clean_address AS address_id, a.clean_address AS address,
              a.lat, a.lon, a.geo_precision AS `precision`
       FROM items i
-      JOIN contracts c ON c.bid_ref = i.bid_ref AND c.award_no <=> i.award_no
-      JOIN entities e ON e.entity_key = c.entity_key
+      JOIN awards aw ON aw.bid_ref = i.bid_ref AND aw.award_no <=> i.award_no
+      JOIN bids b ON b.bid_ref = aw.bid_ref
+      JOIN entities e ON e.entity_key = b.entity_key
+      LEFT JOIN provinces pr ON pr.province = e.province
       JOIN addresses a ON a.clean_address = e.clean_address
-      WHERE """ + " AND ".join(where) + " ORDER BY c.published DESC LIMIT %s",
+      WHERE """ + " AND ".join(where) + " ORDER BY b.published DESC LIMIT %s",
       args + [ROW_LIMIT + 1])
 
     truncated = len(rows) > ROW_LIMIT
@@ -1155,8 +1164,8 @@ def item_suggest(q: str = Query(..., min_length=2, max_length=60)):
     if ref_search:
         kind, refs = ref_search
         clause, args = reference_clause(kind, refs)
-        rows = query("SELECT DISTINCT bid_ref, award_no, published FROM contracts WHERE " +
-                     clause + " ORDER BY published DESC LIMIT 10", args)
+        rows = query("SELECT DISTINCT aw.bid_ref, aw.award_no, b.published FROM awards aw JOIN bids b ON b.bid_ref = aw.bid_ref WHERE " +
+                     clause + " ORDER BY b.published DESC LIMIT 10", args)
         out = []
         for r in rows:
             if kind in ("both", "bid") and r.get("bid_ref"):
