@@ -254,8 +254,8 @@ def independent_line_budgets(item_rows, contract_abcs):
     return independent
 
 
-@app.get("/api/pins/{address_id}/contracts")
-def contracts(address_id: str, limit: int = Query(50, le=200), offset: int = 0,
+@app.get("/api/pin-contracts")
+def contracts(address_id: str = Query(...), limit: int = Query(50, le=200), offset: int = 0,
               details: bool = False, f: dict = Depends(filter_params)):
     """Contracts for one pin. With details=1, include each contract's item lines."""
     fc, fa = filter_sql(f)
