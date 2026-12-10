@@ -2,7 +2,7 @@ RUN BEFORE DOING 05/APP
 
 ```
 mysql -u root -p -e "DROP DATABASE IF EXISTS philgeps; CREATE DATABASE philgeps CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-export DB_PASS='your-password'
+export DB_PASS='password'
 cd 04_database && python load.py
 ```
 
