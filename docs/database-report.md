@@ -389,14 +389,13 @@ PhilGEPS identifies an award notice by bid reference + award reference. The load
 
 ### 3.2 Data Dictionary
 
-The database uses `utf8mb4` (agency names and addresses contain `ñ` and other Unicode characters). Monetary values use `DECIMAL` so currency arithmetic is exact.
+The database uses `utf8mb4` (agency names and addresses contain `ñ` and other Unicode characters). Monetary values use `DECIMAL` so currency arithmetic is exact. The current implementation uses **natural/composite keys** (no surrogate `id` columns).
 
 #### Table `addresses`
 
 | Attribute | Data type | Null | Key / Constraint | Description |
 |-----------|-----------|------|------------------|-------------|
-| `id` | `INT` | No | PK, `AUTO_INCREMENT` | Surrogate identifier for the address. |
-| `clean_address` | `VARCHAR(500)` | No | `UNIQUE uq_clean_address` | Normalized, geocoder-ready address produced by `02_addresses/clean.py` (e.g. `Sta. Catalina Street, Barangay Holy Spirit, Quezon City, Metro Manila, Philippines`). Natural key; makes reloads idempotent. |
+| `clean_address` | `VARCHAR(500)` | No | PK | Normalized, geocoder-ready address produced by `02_addresses/clean.py` (e.g. `Sta. Catalina Street, Barangay Holy Spirit, Quezon City, Metro Manila, Philippines`). Natural key; one row per geocoded office location and the target of `entities.clean_address`. |
 | `raw_address` | `TEXT` | Yes | — | Address exactly as scraped from the PhilGEPS award notice (kept for auditing the cleaning step). |
 | `lat` | `DOUBLE` | Yes | part of `idx_addr_geo` | Latitude in WGS84, from the Esri geocoder or QGIS. `NULL` when the address was not geocoded. |
 | `lon` | `DOUBLE` | Yes | part of `idx_addr_geo` | Longitude in WGS84. |
@@ -408,15 +407,14 @@ Index `idx_addr_geo (lat, lon)` supports the map's bounding-box query (`WHERE a.
 
 | Attribute | Data type | Null | Key / Constraint | Description |
 |-----------|-----------|------|------------------|-------------|
-| `id` | `INT` | No | PK, `AUTO_INCREMENT` | Surrogate identifier for the procuring entity. |
-| `entity_key` | `VARCHAR(500)` | No | `UNIQUE uq_entity_key` | Derived natural key: `UPPER(PE name) || ' | ' || UPPER(City/Municipality)`. Used to merge the office list, address file, and contract file during load. |
+| `entity_key` | `VARCHAR(500)` | No | PK | Derived natural key: `UPPER(PE name) \|\| ' \| ' \|\| UPPER(City/Municipality)`. Used to merge the office list, address file, and contract file during load. |
 | `name` | `VARCHAR(300)` | Yes | — | Official procuring entity name, e.g. `BUREAU OF INTERNAL REVENUE  RR8A  - MAKATI CITY`. |
 | `city` | `VARCHAR(150)` | Yes | — | City/Municipality of the office; one of the UI filters. |
-| `region` | `VARCHAR(100)` | Yes | — | Administrative region, e.g. `NCR`. Added to older databases by a `load.py` migration. |
-| `province` | `VARCHAR(150)` | Yes | — | Province, e.g. `Metro Manila`. Added by the same migration. |
-| `address_id` | `INT` | Yes | FK → `addresses(id)` | Office address used for the map pin. `NULL` if no address was collected. The FK prevents an address from being deleted while an agency still points to it. |
+| `region` | `VARCHAR(100)` | Yes | — | Administrative region, e.g. `NCR`. |
+| `province` | `VARCHAR(150)` | Yes | — | Province, e.g. `Metro Manila`. |
+| `clean_address` | `VARCHAR(500)` | Yes | FK → `addresses(clean_address)`, `idx_ent_addr` | Office address used for the map pin. `NULL` if no address was collected. FK is `ON UPDATE CASCADE ON DELETE SET NULL`. |
 
-Index `idx_ent_addr (address_id)` accelerates the `entities → addresses` join used by every map query.
+Index `idx_ent_addr (clean_address)` accelerates the `entities → addresses` join used by every map query.
 
 #### Table `contracts`
 
@@ -424,11 +422,10 @@ One row per award notice. Bid-level columns are repeated across the awards of th
 
 | Attribute | Data type | Null | Key / Constraint | Description |
 |-----------|-----------|------|------------------|-------------|
-| `id` | `INT` | No | PK, `AUTO_INCREMENT` | Surrogate identifier of the award record. |
-| `bid_ref` | `VARCHAR(40)` | No | `idx_con_bid_ref`, `UNIQUE uq_contract_award (bid_ref, award_no)` | PhilGEPS Bid Reference No. (e.g. `41497`). Not unique on its own. |
-| `award_no` | `VARCHAR(40)` | Yes | `uq_contract_award` | PhilGEPS Award Reference No. (e.g. `18646`). A synthetic value `{bid_ref}:NO-AWARD-NO-{n}` is used when the source omits it. In practice always populated by the loader. |
-| `awardee` | `VARCHAR(255)` | Yes | — | Winning supplier/organization. Added by a `load.py` migration; resolved from the item row, the award-specific lookup, then the bid-wide lookup. |
-| `entity_id` | `INT` | Yes | FK → `entities(id)`, `idx_con_ent` | The buying agency. |
+| `bid_ref` | `VARCHAR(40)` | No | PK part 1, `idx_con_bid_ref` | PhilGEPS Bid Reference No. (e.g. `41497`). Not unique on its own because one bid may produce multiple awards. |
+| `award_no` | `VARCHAR(40)` | No | PK part 2 (`bid_ref`, `award_no`) | PhilGEPS Award Reference No. (e.g. `18646`). A synthetic value `{bid_ref}:NO-AWARD-NO-{n}` is assigned by `load.py` when the source omits it, so every stored award has a stable award key. |
+| `entity_key` | `VARCHAR(500)` | Yes | FK → `entities(entity_key)`, `idx_con_ent` | The buying agency. FK is `ON UPDATE CASCADE ON DELETE SET NULL`. |
+| `awardee` | `VARCHAR(255)` | Yes | — | Winning supplier/organization. Resolved from the item row, the award-specific lookup, then the bid-wide lookup. |
 | `title` | `TEXT` | Yes | — | Notice title as published (often lists every lot of the bid). |
 | `unit` | `VARCHAR(500)` | Yes | — | Organizational unit parsed from the title suffix (`... - OFFICE NAME`), uppercased. Used only for display. |
 | `classification` | `VARCHAR(100)` | Yes | — | PhilGEPS classification, observed: `Goods`, `Goods - General Support Services`. |
@@ -436,11 +433,11 @@ One row per award notice. Bid-level columns are repeated across the awards of th
 | `unspsc_code` | `VARCHAR(16)` | Yes | — | 8-digit UNSPSC family code derived by `unspsc.py` (e.g. `43210000`). |
 | `unspsc_segment` | `VARCHAR(160)` | Yes | — | Segment label `code - title` (e.g. `43000000 - Information Technology Broadcasting and Telecommunications`). Used to roll categories up to a segment filter. |
 | `abc` | `DECIMAL(16,2)` | Yes | — | Approved Budget for the Contract, bid-wide, in PHP. The first non-blank value of the bid is replicated to every row of that bid (`groupby("bid_ref").transform("first")`). |
-| `budget` | `DECIMAL(16,2)` | Yes | — | Per-award amount computed by `compute_award_budgets()`: the sum of the award's own item budgets when the bid's line budgets are a genuine breakdown, otherwise the bid `abc` (0 for an award with no matching lines in a split bid). Used for map totals and comparisons. Added by migration. |
+| `budget` | `DECIMAL(16,2)` | Yes | — | Per-award amount computed by `compute_award_budgets()`: the sum of the award's own item budgets when the bid's line budgets are a genuine breakdown, otherwise the bid `abc` (0 for an award with no matching lines in a split bid). Used for map totals and comparisons. |
 | `published` | `DATE` | Yes | `idx_con_published` | Publication date of the notice. Drives ordering in the UI and time-series analytics. |
 | `status` | `VARCHAR(60)` | Yes | — | Bid notice status, observed value: `Awarded`. One of the UI filters. |
 
-`uq_contract_award` is the constraint that makes the loader's `ON DUPLICATE KEY UPDATE` work. `idx_con_published` supports "newest first" ordering; `idx_con_bid_ref` supports lookups and the item join.
+The composite primary key `(bid_ref, award_no)` identifies one award notice and makes the loader's `ON DUPLICATE KEY UPDATE` idempotent. `idx_con_published` supports "newest first" ordering; `idx_con_bid_ref` supports bid lookups and the item join.
 
 #### `abc` vs `budget` — why there are two amount columns
 
@@ -448,7 +445,7 @@ One row per award notice. Bid-level columns are repeated across the awards of th
 |---|---|---|
 | Meaning | Approved Budget for the Contract: the bid's published ceiling | The amount the application attributes to one award notice |
 | Scope | One value per **bid** (`bid_ref`) | One value per **award** (`bid_ref`, `award_no`) |
-| Origin | Source column `Approved Budget for the Contract (ABC)`, first non-blank row | Derived by `load.py`; older databases get `UPDATE contracts SET budget = abc` |
+| Origin | Source column `Approved Budget for the Contract (ABC)`, first non-blank row | Derived by `load.py` |
 | When item budgets are trustworthy | Published ABC | Sum of that award's `items.item_budget` |
 | When they are not | Published ABC | Copy of `abc`; for a split bid, the first award gets the matched lines and unmatched awards get `0` |
 
@@ -470,16 +467,16 @@ All three awards show the same `abc` (the bid ceiling), but `budget` distinguish
 
 | Attribute | Data type | Null | Key / Constraint | Description |
 |-----------|-----------|------|------------------|-------------|
-| `id` | `INT` | No | PK, `AUTO_INCREMENT` | Surrogate identifier for the line. A surrogate is necessary because two genuinely identical lines may legitimately exist in different awards. |
-| `bid_ref` | `VARCHAR(40)` | No | `idx_item_bid`, `idx_item_bid_award` | Bid reference of the parent award. |
-| `award_no` | `VARCHAR(40)` | Yes | `idx_item_bid_award` | Award reference of the parent award. Together with `bid_ref`, identifies the contract. Added to older databases by migration. |
+| `bid_ref` | `VARCHAR(40)` | No | PK part 1, FK part 1 → `contracts(bid_ref, award_no)`, `idx_item_bid` | Bid reference of the parent award. |
+| `award_no` | `VARCHAR(40)` | No | PK part 2, FK part 2 → `contracts(bid_ref, award_no)` | Award reference of the parent award. Together with `bid_ref`, identifies the owning contract/award row. |
+| `line_no` | `INT` | No | PK part 3 (`bid_ref`, `award_no`, `line_no`) | Loader-assigned sequential line number (starting at 1) for each item row within the same award; used to uniquely identify a line because the source CSV has no native line-item identifier. |
 | `item_name` | `VARCHAR(500)` | Yes | `idx_item_name (item_name(100))` | Item/lot name from PhilGEPS, e.g. `Printer or facsimile toner`. Prefix index supports autocomplete `LIKE 'x%'`. |
 | `item_desc` | `TEXT` | Yes | — | Free-text item description/specification. |
 | `quantity` | `DECIMAL(18,4)` | Yes | — | Quantity procured. Four decimals because the source occasionally carries fractional quantities. |
 | `uom` | `VARCHAR(60)` | Yes | — | Unit of measure (`Piece`, `Unit`, `Lot`, `Box`, ...). Determines whether a per-unit price is meaningful. |
 | `item_budget` | `DECIMAL(18,2)` | Yes | — | Budget allocated to this line, in PHP. The app divides by `quantity` to derive a comparable unit price when `uom` is a true unit. |
 
-> **Note on R3:** `items` has **no declared foreign key** to `contracts`. The relationship is maintained by `load.py`, which deletes and rebuilds `items` from the same source rows used to build `contracts`. §4.5.3 shows the one-line change needed to enforce it.
+`items` has a declared composite foreign key `fk_items_contract (bid_ref, award_no) REFERENCES contracts(bid_ref, award_no) ON UPDATE CASCADE ON DELETE CASCADE`, so item lines cannot outlive their parent award and are removed automatically when an award is deleted/rebuilt.
 
 ---
 

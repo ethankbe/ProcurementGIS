@@ -583,7 +583,7 @@ function focusLocation(id) {
   if (window.innerWidth < 1024 && typeof window.scrollTo === "function") {
     window.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
   }
-  const locId = Number(id);
+  const locId = String(id ?? "");
   const marker = markersById[locId];
   const targetZoom = Math.max(map.getZoom(), 14);
 
