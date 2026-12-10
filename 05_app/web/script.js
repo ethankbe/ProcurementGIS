@@ -2265,7 +2265,7 @@ async function openContractDrawer(p) {
   const drawer = $("contractDrawer");
   if (!drawer) return;
 
-  const id = Number(p.id);
+  const id = p.id;
   const key = `${id}:${filterParams(false).toString()}`;
   const token = `${key}:${Date.now()}`;
 
@@ -2312,7 +2312,7 @@ function closeContractDrawer() {
 // 10. Compare Dock & Side-by-Side Comparison Modal (/api/items/compare)
 // =========================================================================
 function toggleCompare(id) {
-  const locId = Number(id);
+  const locId = id;
   const p = propsById[locId];
   const idx = state.selectedCompare.findIndex(s => s.id === locId);
   if (idx >= 0) {
@@ -2340,13 +2340,13 @@ function setCompareSlot(slotIdx, p) {
 
 function syncLocationCompareButtons() {
   document.querySelectorAll("[data-compare-id]").forEach(btn => {
-    const id = Number(btn.dataset.compareId);
+    const id = btn.dataset.compareId;
     const inCompare = state.selectedCompare.some(s => s.id === id);
     btn.className = compareBtnClass(inCompare, false);
     btn.innerHTML = compareBtnHTML(inCompare, false);
   });
   document.querySelectorAll("[data-cmp-id]").forEach(btn => {
-    const id = Number(btn.dataset.cmpId);
+    const id = btn.dataset.cmpId;
     const inCompare = state.selectedCompare.some(s => s.id === id);
     btn.className = compareBtnClass(inCompare, true);
     btn.innerHTML = compareBtnHTML(inCompare, true);
@@ -2877,7 +2877,7 @@ document.querySelectorAll(".basis-tab").forEach(btn => {
 
 onId("benchmarkSection", "click", e => {
   const focusBtn = e.target.closest("[data-focus-id]");
-  if (focusBtn) focusLocation(Number(focusBtn.dataset.focusId));
+  if (focusBtn) focusLocation(focusBtn.dataset.focusId);
 });
 
 // Right Rail Collapse Toggle & Location Card Events
@@ -2894,11 +2894,11 @@ onId("locationList", "click", e => {
   const cmpBtn = e.target.closest("[data-compare-id]");
   if (cmpBtn) {
     e.stopPropagation();
-    toggleCompare(Number(cmpBtn.dataset.compareId));
+    toggleCompare(cmpBtn.dataset.compareId);
     return;
   }
   const card = e.target.closest(".loc-card");
-  if (card) focusLocation(Number(card.dataset.locId));
+  if (card) focusLocation(card.dataset.locId);
 });
 
 // Multi-Source Drag & Drop (Location Cards, Map Pins, and Popup Headers -> Compare Dock Slots)
@@ -2940,7 +2940,7 @@ document.addEventListener("pointerdown", e => {
   const wrap = e.target.closest(".map-node-wrap");
   const pin = wrap?.querySelector("[data-pin-loc-id]") || e.target.closest("[data-pin-loc-id]");
   if (!pin) return;
-  const locId = Number(pin.dataset.pinLocId);
+  const locId = pin.dataset.pinLocId;
   if (!locId) return;
   map.dragging?.disable();
   pinDragState = { locId, startX: e.clientX, startY: e.clientY, active: false, ghost: null };

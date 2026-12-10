@@ -418,25 +418,6 @@ def main():
     con = pymysql.connect(host=args.host, user=args.user, password=db_password(),
                           database=args.db, charset="utf8mb4")
     cur = con.cursor()
-    for stmt in open(schema).read().split(";"):
-        if stmt.strip():
-            cur.execute(stmt)
-    # older databases: add the region and province columns if they are missing
-    for col, ddl in (("region", "VARCHAR(100) NULL"), ("province", "VARCHAR(150) NULL")):
-        cur.execute("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
-                    "AND TABLE_NAME = 'entities' AND COLUMN_NAME = %s", (col,))
-        if cur.fetchone()[0] == 0:
-            cur.execute("ALTER TABLE entities ADD COLUMN %s %s" % (col, ddl))
-    # older databases: add the awardee column and widen unit if needed
-    cur.execute("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
-                "AND TABLE_NAME = 'contracts' AND COLUMN_NAME = 'awardee'")
-    if cur.fetchone()[0] == 0:
-        cur.execute("ALTER TABLE contracts ADD COLUMN awardee VARCHAR(255) NULL AFTER award_no")
-    cur.execute("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
-                "AND TABLE_NAME = 'contracts' AND COLUMN_NAME = 'unit' "
-                "AND CHARACTER_MAXIMUM_LENGTH < 500")
-    if cur.fetchone()[0]:
-        cur.execute("ALTER TABLE contracts MODIFY COLUMN unit VARCHAR(500) NULL")
 
     def has_column(table, name):
         cur.execute("SELECT COUNT(*) FROM information_schema.COLUMNS "
@@ -444,100 +425,82 @@ def main():
                     (table, name))
         return cur.fetchone()[0] > 0
 
-    def has_index(table, name):
-        cur.execute("SELECT COUNT(*) FROM information_schema.STATISTICS "
-                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND INDEX_NAME = %s",
-                    (table, name))
-        return cur.fetchone()[0] > 0
+    # The implementation used to use surrogate IDs; rebuild when loading into an old DB.
+    old_shape = has_column("addresses", "id") or has_column("contracts", "entity_id") or has_column("entities", "address_id")
+    if old_shape:
+        print("Detected old surrogate-id schema; rebuilding tables to use natural keys...")
+        cur.execute("SET FOREIGN_KEY_CHECKS = 0")
+        for t in ("items", "contracts", "entities", "addresses"):
+            cur.execute(f"DROP TABLE IF EXISTS `{t}`")
+        cur.execute("SET FOREIGN_KEY_CHECKS = 1")
+        con.commit()
 
-    if not has_column("contracts", "budget"):
-        cur.execute("ALTER TABLE contracts ADD COLUMN budget DECIMAL(16,2) NULL AFTER abc")
-        cur.execute("UPDATE contracts SET budget = abc")
-    if not has_column("contracts", "unspsc_code"):
-        cur.execute("ALTER TABLE contracts ADD COLUMN unspsc_code VARCHAR(16) NULL AFTER category")
-    if not has_column("contracts", "unspsc_segment"):
-        cur.execute("ALTER TABLE contracts ADD COLUMN unspsc_segment VARCHAR(160) NULL AFTER unspsc_code")
-
-    # Older databases stored one contract per bid, which merged separate award
-    # notices. Move to one contract per (bid_ref, award_no) and tag item lines
-    # with the award they belong to.
-    if not has_column("items", "award_no"):
-        cur.execute("ALTER TABLE items ADD COLUMN award_no VARCHAR(40) NULL AFTER bid_ref")
-    cur.execute("""UPDATE items i JOIN contracts c ON c.bid_ref = i.bid_ref
-                   SET i.award_no = c.award_no
-                   WHERE i.award_no IS NULL OR i.award_no = ''""")
-    if has_index("contracts", "uq_bid_ref"):
-        cur.execute("ALTER TABLE contracts DROP INDEX uq_bid_ref")
-    if not has_index("contracts", "idx_con_bid_ref"):
-        cur.execute("ALTER TABLE contracts ADD INDEX idx_con_bid_ref (bid_ref)")
-    if not has_index("contracts", "uq_contract_award"):
-        cur.execute("ALTER TABLE contracts ADD UNIQUE INDEX uq_contract_award (bid_ref, award_no)")
-    if not has_index("items", "idx_item_bid_award"):
-        cur.execute("ALTER TABLE items ADD INDEX idx_item_bid_award (bid_ref, award_no)")
+    for stmt in open(schema).read().split(";"):
+        if stmt.strip():
+            cur.execute(stmt)
+    con.commit()
 
     cur.executemany(
         """INSERT INTO addresses (clean_address, raw_address, lat, lon, geo_precision)
            VALUES (%s,%s,%s,%s,%s)
-           ON DUPLICATE KEY UPDATE lat=VALUES(lat), lon=VALUES(lon),
+           ON DUPLICATE KEY UPDATE raw_address=VALUES(raw_address),
+                                   lat=VALUES(lat), lon=VALUES(lon),
                                    geo_precision=VALUES(geo_precision)""",
         [(r.clean_address, none_if_nan(r.raw_address), none_if_nan(r.lat),
           none_if_nan(r.long), none_if_nan(r.precision))
          for r in addr_rows.itertuples()])
     con.commit()
 
-    cur.execute("SELECT clean_address, id FROM addresses")
-    addr_id = {norm(k): v for k, v in cur.fetchall()}
     key_to_akey = dict(zip(ent_addr["entity_key"], ent_addr["akey"]))
+    akey_to_clean = dict(zip(addr_rows["akey"], addr_rows["clean_address"]))
+    key_to_clean_addr = {k: akey_to_clean.get(akey) for k, akey in key_to_akey.items()}
 
     cur.executemany(
-        """INSERT INTO entities (entity_key, name, city, region, province, address_id)
+        """INSERT INTO entities (entity_key, name, city, region, province, clean_address)
            VALUES (%s,%s,%s,%s,%s,%s)
-           ON DUPLICATE KEY UPDATE address_id=VALUES(address_id), region=VALUES(region),
-                                   province=VALUES(province)""",
+           ON DUPLICATE KEY UPDATE name=VALUES(name), city=VALUES(city),
+                                   region=VALUES(region), province=VALUES(province),
+                                   clean_address=VALUES(clean_address)""",
         [(r[0], r[1], r[2], none_if_nan(r[3]), none_if_nan(r[4]),
-          addr_id.get(key_to_akey.get(r[0])))
+          key_to_clean_addr.get(r[0]))
          for r in ents.itertuples(index=False)])
     con.commit()
 
-    cur.execute("SELECT entity_key, id FROM entities")
-    ent_id = dict(cur.fetchall())
-
     cc = c.astype(object).where(c.notna(), None)
     cur.executemany(
-        """INSERT INTO contracts (bid_ref, award_no, entity_id, title, unit,
+        """INSERT INTO contracts (bid_ref, award_no, entity_key, awardee, title, unit,
                classification, category, unspsc_code, unspsc_segment,
-               abc, budget, published, status, awardee)
+               abc, budget, published, status)
            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-           ON DUPLICATE KEY UPDATE status=VALUES(status), abc=VALUES(abc),
-                                   budget=VALUES(budget), entity_id=VALUES(entity_id),
-                                   awardee=VALUES(awardee), category=VALUES(category),
-                                   unspsc_code=VALUES(unspsc_code),
-                                   unspsc_segment=VALUES(unspsc_segment)""",
-        [(r.bid_ref, r.award_no, ent_id.get(r.entity_key), r.title, r.unit,
+           ON DUPLICATE KEY UPDATE entity_key=VALUES(entity_key), awardee=VALUES(awardee),
+                                   title=VALUES(title), unit=VALUES(unit),
+                                   classification=VALUES(classification), category=VALUES(category),
+                                   unspsc_code=VALUES(unspsc_code), unspsc_segment=VALUES(unspsc_segment),
+                                   abc=VALUES(abc), budget=VALUES(budget),
+                                   published=VALUES(published), status=VALUES(status)""",
+        [(r.bid_ref, r.award_no, r.entity_key, r.awardee, r.title, r.unit,
           r.classification, r.category, r.unspsc_code, r.unspsc_segment,
-          r.abc, r.budget, r.published, r.status, r.awardee)
+          r.abc, r.budget, r.published, r.status)
          for r in cc.itertuples()])
     con.commit()
 
     # A previous load may have merged blank-award lines into a real notice.
     # Those old contract rows are no longer in the source, so remove them.
     live_keys = {(str(r.bid_ref), str(r.award_no)) for r in cc.itertuples()}
-    cur.execute("SELECT id, bid_ref, award_no FROM contracts")
-    stale = [row[0] for row in cur.fetchall()
-             if (str(row[1]), str(row[2])) not in live_keys]
+    cur.execute("SELECT bid_ref, award_no FROM contracts")
+    stale = [(row[0], row[1]) for row in cur.fetchall()
+             if (str(row[0]), str(row[1])) not in live_keys]
     if stale:
-        cur.executemany("DELETE FROM contracts WHERE id = %s", [(i,) for i in stale])
+        cur.executemany("DELETE FROM contracts WHERE bid_ref = %s AND award_no = %s", stale)
         con.commit()
         print("removed %d stale contract(s) left by an earlier load" % len(stale))
 
-    # An agency/address can also disappear from the source. Remove entities
-    # with no contracts, then addresses with no entities, so old pins and
-    # filter options do not linger after a source edit.
+    # Remove agencies/addresses that no longer appear in the source.
     cur.execute("""DELETE FROM entities WHERE NOT EXISTS
-                   (SELECT 1 FROM contracts WHERE contracts.entity_id = entities.id)""")
+                   (SELECT 1 FROM contracts WHERE contracts.entity_key = entities.entity_key)""")
     orphan_entities = cur.rowcount
     cur.execute("""DELETE FROM addresses WHERE NOT EXISTS
-                   (SELECT 1 FROM entities WHERE entities.address_id = addresses.id)""")
+                   (SELECT 1 FROM entities WHERE entities.clean_address = addresses.clean_address)""")
     orphan_addresses = cur.rowcount
     con.commit()
     if orphan_entities or orphan_addresses:
@@ -546,11 +509,13 @@ def main():
 
     if items is not None:
         cur.execute("DELETE FROM items")          # items are rebuilt from the CSV each run
-        ii = items.astype(object).where(items.notna(), None)
+        ii = items.astype(object).where(items.notna(), None).copy()
+        ii["line_no"] = ii.groupby(["bid_ref", "award_no"]).cumcount() + 1
         cur.executemany(
-            """INSERT INTO items (bid_ref, award_no, item_name, item_desc, quantity, uom, item_budget)
-               VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-            [(r.bid_ref, r.award_no, r.item_name, r.item_desc, r.quantity, r.uom, r.item_budget)
+            """INSERT INTO items (bid_ref, award_no, line_no, item_name, item_desc, quantity, uom, item_budget)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+            [(r.bid_ref, r.award_no, int(r.line_no), r.item_name, r.item_desc,
+              r.quantity, r.uom, r.item_budget)
              for r in ii.itertuples()])
         con.commit()
 

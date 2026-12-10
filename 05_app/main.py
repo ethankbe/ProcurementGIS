@@ -104,8 +104,8 @@ def filters():
     """Masterlists for the filter boxes, built from the loaded data."""
     ents = query("""SELECT DISTINCT e.name, e.city, e.province, e.region
                     FROM entities e
-                    JOIN contracts c ON c.entity_id = e.id
-                    JOIN addresses a ON a.id = e.address_id
+                    JOIN contracts c ON c.entity_key = e.entity_key
+                    JOIN addresses a ON a.clean_address = e.clean_address
                     WHERE a.lat IS NOT NULL""")
     regions, provinces, cities, agencies = {}, {}, {}, {}
     for r in ents:
@@ -160,15 +160,15 @@ def pins(q: str | None = None, min_budget: float = 0, max_budget: float | None =
     """One pin per address, with award counts and budget totals (GeoJSON)."""
     budget_expr, budget_args = contract_budget_expr()
     sql = f"""
-      SELECT a.id, a.clean_address AS address, a.lat, a.lon,
+      SELECT a.clean_address AS id, a.clean_address AS address, a.lat, a.lon,
              a.geo_precision AS `precision`,
              MAX(e.region) AS region,
-             COUNT(c.id) AS contracts,
+             COUNT(*) AS contracts,
              COALESCE(SUM({budget_expr}), 0) AS total_budget,
              GROUP_CONCAT(DISTINCT e.name ORDER BY e.name SEPARATOR '; ') AS entities
       FROM addresses a
-      JOIN entities e ON e.address_id = a.id
-      JOIN contracts c ON c.entity_id = e.id
+      JOIN entities e ON e.clean_address = a.clean_address
+      JOIN contracts c ON c.entity_key = e.entity_key
       LEFT JOIN (SELECT bid_ref, award_no, SUM(item_budget) AS total
                  FROM items GROUP BY bid_ref, award_no) ib
              ON ib.bid_ref = c.bid_ref AND ib.award_no <=> c.award_no
@@ -182,7 +182,7 @@ def pins(q: str | None = None, min_budget: float = 0, max_budget: float | None =
     for cond in fc:
         sql += " AND " + cond
     args += fa
-    sql += " GROUP BY a.id, a.clean_address, a.lat, a.lon, a.geo_precision"
+    sql += " GROUP BY a.clean_address, a.lat, a.lon, a.geo_precision"
     sql += " HAVING total_budget >= %s"
     args.append(min_budget)
     if max_budget is not None:
@@ -255,7 +255,7 @@ def independent_line_budgets(item_rows, contract_abcs):
 
 
 @app.get("/api/pins/{address_id}/contracts")
-def contracts(address_id: int, limit: int = Query(50, le=200), offset: int = 0,
+def contracts(address_id: str, limit: int = Query(50, le=200), offset: int = 0,
               details: bool = False, f: dict = Depends(filter_params)):
     """Contracts for one pin. With details=1, include each contract's item lines."""
     fc, fa = filter_sql(f)
@@ -267,11 +267,11 @@ def contracts(address_id: int, limit: int = Query(50, le=200), offset: int = 0,
             ((COALESCE(c.budget, 0) > 0 AND COALESCE(c.budget, 0) <> COALESCE(c.abc, 0))
             OR (COALESCE(c.abc, 0) = 0 AND COALESCE(ib.total, 0) > 0)) AS derived,
             c.published, c.status, c.awardee, e.name
-    FROM contracts c JOIN entities e ON e.id = c.entity_id
+    FROM contracts c JOIN entities e ON e.entity_key = c.entity_key
     LEFT JOIN (SELECT bid_ref, award_no, SUM(item_budget) AS total
                 FROM items GROUP BY bid_ref, award_no) ib
             ON ib.bid_ref = c.bid_ref AND ib.award_no <=> c.award_no
-    WHERE e.address_id = %s""" + extra +
+    WHERE e.clean_address = %s""" + extra +
     " ORDER BY c.published DESC, c.bid_ref DESC, c.award_no DESC LIMIT %s OFFSET %s",
     budget_args + [address_id] + fa + [limit, offset])
 
@@ -290,7 +290,7 @@ def contracts(address_id: int, limit: int = Query(50, le=200), offset: int = 0,
           SELECT i.bid_ref, i.award_no, i.item_name, i.item_desc,
                  i.quantity, i.uom, i.item_budget
           FROM items i WHERE {where}
-          ORDER BY i.bid_ref, i.award_no, i.id
+          ORDER BY i.bid_ref, i.award_no, i.line_no
         """, [v for pair in pairs for v in pair])
         line_bids = line_item_bids()
         total_counts = bid_item_count_map()
@@ -830,18 +830,18 @@ def fetch_rows(q, address_ids=None, filters=None, min_budget=0, max_budget=None)
     where += fc
     args = args + fa
     if address_ids:
-        where.append("a.id IN (" + ",".join(["%s"] * len(address_ids)) + ")")
+        where.append("a.clean_address IN (" + ",".join(["%s"] * len(address_ids)) + ")")
         args = args + list(address_ids)
     rows = query("""
       SELECT i.bid_ref, i.item_name, i.item_desc, i.quantity, i.uom, i.item_budget,
              c.title, c.abc, c.budget, c.published, c.status, c.award_no, c.awardee,
              e.name AS entity, e.region AS region,
-             a.id AS address_id, a.clean_address AS address,
+             a.clean_address AS address_id, a.clean_address AS address,
              a.lat, a.lon, a.geo_precision AS `precision`
       FROM items i
       JOIN contracts c ON c.bid_ref = i.bid_ref AND c.award_no <=> i.award_no
-      JOIN entities e ON e.id = c.entity_id
-      JOIN addresses a ON a.id = e.address_id
+      JOIN entities e ON e.entity_key = c.entity_key
+      JOIN addresses a ON a.clean_address = e.clean_address
       WHERE """ + " AND ".join(where) + " ORDER BY c.published DESC LIMIT %s",
       args + [ROW_LIMIT + 1])
 
@@ -858,7 +858,7 @@ def fetch_rows(q, address_ids=None, filters=None, min_budget=0, max_budget=None)
           SELECT i.bid_ref, i.award_no, i.item_budget
           FROM items i
           WHERE {pair_where}
-          ORDER BY i.bid_ref, i.award_no, i.id
+          ORDER BY i.bid_ref, i.award_no, i.line_no
         """, [v for pair in matched_pairs for v in pair])
 
     contract_abcs = {}
@@ -1123,11 +1123,12 @@ def item_pins(q: str = Query(..., min_length=2, max_length=200),
 
 
 @app.get("/api/items/compare")
-def item_compare(q: str = Query(..., min_length=2, max_length=200), a: int = 0, b: int = 0,
+def item_compare(q: str = Query(..., min_length=2, max_length=200), a: str = "", b: str = "",
                  min_budget: float = 0, max_budget: float | None = None,
                  f: dict = Depends(filter_params)):
     """Side-by-side price stats and item lines for two locations."""
-    rows, truncated = fetch_rows(q, [a, b], f, min_budget, max_budget)
+    ids = [x for x in (a, b) if x]
+    rows, truncated = fetch_rows(q, ids or None, f, min_budget, max_budget)
 
     result = {"truncated": truncated}
     for key, aid in (("a", a), ("b", b)):
