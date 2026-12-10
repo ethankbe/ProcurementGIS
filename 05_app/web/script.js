@@ -1703,7 +1703,7 @@ async function loadAgencyPopupLines(p, marker, popup) {
   if (!popupEl) return;
   wirePopupActions(popupEl, p);
 
-  const listEl = popupEl.querySelector(`#pop-lines-${p.id}`);
+  const listEl = document.getElementById(`pop-lines-${p.id}`);
   if (!listEl) return;
 
   const qs = filterParams(false).toString();
@@ -1767,7 +1767,7 @@ async function loadItemPopupLines(p, marker, popup, itemQ) {
   if (!popupEl) return;
   wirePopupActions(popupEl, p);
 
-  const listEl = popupEl.querySelector(`#pop-lines-${p.id}`);
+  const listEl = document.getElementById(`pop-lines-${p.id}`);
   if (!listEl) return;
 
   const qs = filterParams(true).toString();
